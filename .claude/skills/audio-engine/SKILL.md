@@ -95,13 +95,13 @@ Main measures each new file's integrated loudness while it's added (`addFilesToP
 A per-song, per-playlist speed change of ±`MAX_TEMPO_CHANGE` (10%), stored as `tempo_change` on the playlist entry and returned as `PlaylistTrack.tempo`.
 
 **Changing it** (`changeTempo(percent)`):
-1. Does nothing with no `currentTrack`, or in DJ mode (the DJ sets the tempo). Clamps to ±10 and rounds to 0.1 (`|| 0` turns −0 into 0).
+1. Does nothing with no `currentTrack`, or while a DJ mix can be heard (`djMixing`: a mix that's past `planned`, or planned with the outgoing song at or past `sweepFrom`). Clamps to ±10 and rounds to 0.1 (`|| 0` turns −0 into 0). In DJ mode it then sets `djTempo` for the current song (unsaved), calls `endMix()` so the planner re-plans at the new rate, and stops there.
 2. Puts the value in `unsavedTempos` (a `Map` keyed by track ID). `playlists` is a `useMemo` of `withTempos(savedPlaylists, unsavedTempos)`, so the change is heard and shown immediately, even if a background update replaces `savedPlaylists` mid-drag.
 3. Restarts that track's timer in `tempoSaveTimers`; after `TEMPO_SAVE_DELAY_MS` (300 ms) it calls `setTrackTempo(trackId, value)`. The result goes through `applyPlaylistsRef.current`, then `forgetUnsavedTempo` drops the overlay only if no newer change is pending for that track.
 4. If saving fails, the overlay is dropped (back to the saved value) and an alert shows.
 5. On `pagehide` or unmount, every pending save is sent at once.
 
-**The slider** (`role="slider"`, name "Tempo"): `aria-valuemin/max` ±10, `aria-valuenow` = tempo to 0.1, `aria-disabled` with no current track or in DJ mode (pointer, keys, double-click and "Reset tempo" do nothing then; the title says DJ mode sets the tempo). `aria-valuetext` joins `formatTempo(tempo)` (e.g. "+2.5%", "−1.0%", "0%"), the player BPM and `key <formatKey>`, leaving out unknown parts. Pointer: `tempoToPointer` maps the bar's width to −10…+10 with pointer capture for dragging. Keys (`handleTempoKey`): ←/↓ and →/↑ ±0.1, Page Down/Up ±1, Home −10, End +10. Double-click and the "Reset tempo" button (disabled at 0) go back to 0. The readout above it shows key, BPM and the change.
+**The slider** (`role="slider"`, name "Tempo"): `aria-valuemin/max` ±10, `aria-valuenow` = tempo to 0.1, `aria-disabled` with no current track or while `djMixing` (pointer, keys, double-click and "Reset tempo" do nothing then; the title says the DJ holds the tempo while it mixes). `aria-valuetext` joins `formatTempo(tempo)` (e.g. "+2.5%", "−1.0%", "0%"), the player BPM and `key <formatKey>`, leaving out unknown parts. Pointer: `tempoToPointer` maps the bar's width to −10…+10 with pointer capture for dragging. Keys (`handleTempoKey`): ←/↓ and →/↑ ±0.1, Page Down/Up ±1, Home −10, End +10. Double-click and the "Reset tempo" button (disabled at 0) go back to 0. The readout above it shows key, BPM and the change.
 
 **Playback:** effect 2 above. Pitch moves with speed on purpose (see "Platform facts").
 

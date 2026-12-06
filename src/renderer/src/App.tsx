@@ -853,10 +853,17 @@ function App() {
 
   // Changes the playing song's tempo straight away, and saves it once the user stops adjusting it.
   function changeTempo(percent: number): void {
-    // In DJ mode the DJ sets the tempo.
-    if (!currentTrack || djMode) return
+    // Once a mix can be heard, the DJ holds the tempo so the beats stay matched.
+    if (!currentTrack || djMixing) return
     const trackId = currentTrack.id
     const value = Math.round(Math.min(MAX_TEMPO, Math.max(-MAX_TEMPO, percent)) * 10) / 10 || 0
+    if (djMode) {
+      // In DJ mode the tempo isn't saved: it's the DJ's starting tempo for this song. A planned mix was matched to
+      // the old speed, so it's dropped and planned again.
+      setDjTempo({ trackId, percent: value })
+      endMix()
+      return
+    }
     setUnsavedTempos((pending) => new Map(pending).set(trackId, value))
     clearTimeout(tempoSaveTimers.current.get(trackId)?.timer)
     const save = (): void => {
@@ -1173,6 +1180,9 @@ function App() {
     setPlaying(false)
     setQuery('')
   }
+
+  // Whether a DJ mix can be heard: from when its transition starts until it ends. The tempo is locked meanwhile.
+  const djMixing = djMode && mix !== null && (mix.phase !== 'planned' || position >= mix.plan.sweepFrom)
 
   // What DJ mode will do next, e.g. "16-bar blend into Two at 5:12", or what it's doing now.
   const djStatus = (() => {
@@ -1771,7 +1781,7 @@ function App() {
               className="icon-button control-muted tempo-reset"
               aria-label="Reset tempo"
               title="Back to normal speed"
-              disabled={tempo === 0 || djMode}
+              disabled={tempo === 0 || !currentTrack || djMixing}
               onClick={() => changeTempo(0)}
             >
               <RotateCcw size={12} />
@@ -1784,7 +1794,7 @@ function App() {
               aria-valuemin={-MAX_TEMPO}
               aria-valuemax={MAX_TEMPO}
               aria-valuenow={Math.round(tempo * 10) / 10}
-              aria-disabled={currentTrack && !djMode ? undefined : true}
+              aria-disabled={currentTrack && !djMixing ? undefined : true}
               aria-valuetext={[
                 formatTempo(tempo),
                 currentBpm,
@@ -1793,12 +1803,12 @@ function App() {
                 .filter((part) => part !== null)
                 .join(', ')}
               title={
-                djMode
-                  ? 'DJ mode sets the tempo, to match each song to the one before'
+                djMixing
+                  ? 'The DJ holds the tempo while it mixes, to keep the beats matched'
                   : 'Tempo for this song: drag, or use the arrow keys (Page Up/Down for 1%); double-click to reset'
               }
               onPointerDown={(event) => {
-                if (djMode) return
+                if (djMixing) return
                 event.currentTarget.setPointerCapture(event.pointerId)
                 tempoToPointer(event.clientX)
               }}

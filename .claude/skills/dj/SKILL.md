@@ -283,7 +283,7 @@ The phase from every point in the beat (`kickPhase`, version 3), against the hal
   - The details it was planned with change (only before it starts).
   - The user seeks.
   - A planned mix's time has already passed: past `endAt`, and at least 0.5 s past `startAt`, so a cut gets half a second's grace.
-- **Tempo:** `tempo` in `App` is `djTempo` while it's for the current song, else the song's saved tempo. That's how "the playing song's tempo is the DJ's starting tempo" works. `changeTempo` does nothing in DJ mode, and the slider is `aria-disabled`.
+- **Tempo:** `tempo` in `App` is `djTempo` while it's for the current song, else the song's saved tempo. That's how "the playing song's tempo is the DJ's starting tempo" works. Between mixes, `changeTempo` sets `djTempo` (unsaved) and drops a planned mix with `endMix()`, so it's re-planned at the new rate. While a mix can be heard (`djMixing`: past `planned`, or the outgoing song at or past `sweepFrom`), `changeTempo` does nothing and the slider and reset are disabled (the user asked).
 
 **UI:** a headphones button left of Shuffle ("DJ mode", `aria-pressed`). A `role="status"` line (`.dj-status`) sits under the progress bar:
 - "DJ: 32-bar blend into Two at 3:12" (planned, with the outgoing song's time at `sweepFrom`)
@@ -303,7 +303,7 @@ The phase from every point in the beat (`kickPhase`, version 3), against the hal
 **Remembered:** whether DJ mode is on, in `localStorage` under `djMode` (`'on'` or `'off'`), like the volume. `savedDjMode` reads it when the window opens.
 
 ## Product decisions
-Settled (the user asked for DJ mode off by default and toggled in the UI, with the tempo control off while it's on and the DJ starting from the playing song's tempo; the rest were the recommended defaults, recorded in `product.md`):
+Settled (the user asked for DJ mode off by default and toggled in the UI, with the tempo control off only while a mix can be heard and the DJ starting from the playing song's tempo; the rest were the recommended defaults, recorded in `product.md`):
 1. **Automix**, mixing the play order (the queue first), never wrapping. No manual decks.
 2. **Tempo isn't saved.** The matched speed holds for the rest of the song; turning DJ mode off restores saved tempos.
 3. **Engine:** option A, two elements, with CORS on `playlist-audio:` (see `security.md` rule 16).
@@ -351,7 +351,8 @@ Open: cue points (detected only, or user-editable? per file or per playlist entr
   - equal-power blend levels and the bass swap;
   - fade levels that never sum past 1, with the basslines swapped.
 - `src/renderer/src/djMode.test.tsx` tests through `heard()`, `player()` and `djStatus()`:
-  - off by default, still on (and mixing) after `relaunch()`, and the tempo lock;
+  - off by default, still on (and mixing) after `relaunch()`;
+  - the tempo: changeable (unsaved) between mixes, a planned mix re-matched to it, locked from the mix's start until it ends;
   - a 32-bar blend (levels, bass, speed, the swap, the end), and one into a song with a quiet intro, which comes in a phrase later;
   - matching the playing song's saved tempo;
   - a 16-bar blend on a key clash; a filter fade into a beat (the outgoing song filtered out first) and into a beatless intro (both filtered, overlapping, never louder together than one song); a quick fade;
