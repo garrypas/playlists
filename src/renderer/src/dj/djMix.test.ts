@@ -180,6 +180,31 @@ describe('planning a transition', () => {
       expect(planTransition(deck(outgoing), deck(breakdown), 10)?.incomingFrom).toBe(64)
     })
 
+    it('comes in later when it would drop to a thinner stretch as soon as it plays on alone', () => {
+      // From its first phrase it takes over at full level, but bars 32–48 (right after the blend) are 5 dB down.
+      const thinAfter = track(120, 128, { level: (bar) => (bar >= 32 && bar < 48 ? -14 : -9) })
+      expect(planTransition(deck(outgoing), deck(thinAfter), 10)?.incomingFrom).toBe(64)
+    })
+
+    it('judges the playing song by its usual bars, so a fill in it doesn\'t let a thin intro in', () => {
+      // Two bars of break in the playing song's last 32 would pull its average down past the intro's 3.5 dB.
+      const withFill = track(120, 128, { level: (bar) => (bar === 104 || bar === 105 ? -30 : -9) })
+      const thinIntro = track(120, 128, { level: (bar) => (bar < 32 ? -12.5 : -9) })
+      expect(planTransition(deck(withFill), deck(thinIntro), 10)?.incomingFrom).toBe(32)
+    })
+
+    it('comes in where its kick lasts the whole blend, not where the blend would run into its breakdown', () => {
+      // Its first phrase would take over in a 16-bar breakdown at full level; from bar 32 the kick runs throughout.
+      const breakdown = track(120, 128, { beatless: [[16, 32]] })
+      expect(planTransition(deck(outgoing), deck(breakdown), 10)?.incomingFrom).toBe(64)
+    })
+
+    it('comes in where it has the most beat when nowhere keeps its kick for the whole blend', () => {
+      // Short breakdowns all through: from bar 32 the kick runs for 28 of the blend's 32 bars, the most of any phrase.
+      const choppy = track(120, 128, { beatless: [[8, 16], [24, 32], [36, 40], [72, 96]] })
+      expect(planTransition(deck(outgoing), deck(choppy), 10)?.incomingFrom).toBe(64)
+    })
+
     it('skips at most 64 bars, and stays on the first phrase if nothing later has more energy', () => {
       expect(planTransition(deck(outgoing), deck(track(120, 200, { level: quietFor(100) })), 10)?.incomingFrom).toBe(0)
       expect(planTransition(deck(outgoing), deck(track(120, 200, { level: quietFor(70) })), 10)?.incomingFrom).toBe(128)

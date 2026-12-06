@@ -234,10 +234,13 @@ The phase from every point in the beat (`kickPhase`, version 3), against the hal
   - A `quiet` fade-out doesn't count.
 - **Order of preference:**
   1. **Blend** whenever the tempos match: 32 bars, or 16 when the keys clash (they overlap for less time). It ends on the mix-out line for that length. Swap halfway. Falls to 16, then 8 bars if the longer one has passed or doesn't fit the incoming song (the user asked for blends longer than 8 bars).
-     - **Where the incoming song comes in** (`entryPoint`), as a DJ cues it: its `phraseStart`, so phrase meets phrase, unless its intro would take over with clearly less energy than the outgoing song has.
+     - **Where the incoming song comes in** (`entryPoint`), as a DJ cues it, on a phrase line: `phraseStart`, then every `ENTRY_STEP_BARS` (16) up to `MAX_ENTRY_BARS` (64) in, each starting on a beat and with room for the whole blend.
+       - **Kicks first:** only lines where the incoming song has `beat` sections for at least `MIN_BEAT_SHARE` (90%) of the blend (`beatShare`) count; if none has, those with the most beat. Without this, blends ran from a short intro into a breakdown (the user asked for beatmatched mixes into kick sections).
+       - Of those, the first, so phrase meets phrase, unless its intro would take over with clearly less energy than the outgoing song has.
        - Energy (`energyBetween`) is the average, over a span of bars, of the whole sound's level and the low end's. Each is measured against the song's own 75th-percentile bar, so mastering levels don't count, and a drums-only intro without its bassline does.
-       - The incoming song's energy over the blend's second half (when it takes over and carries the bass) is compared with the outgoing song's over the first half.
-       - If it's more than `ENERGY_DROP_DB` (3 dB) lower, later phrase lines are tried, every `ENTRY_STEP_BARS` (16) up to `MAX_ENTRY_BARS` (64) in. Each needs a beat and room for the whole blend. The first with the energy wins.
+       - The incoming song's energy is compared with the outgoing song's over the blend's first half. The outgoing side is measured by its median bar (`typical`), so a bar or two of fill doesn't lower the target.
+       - The incoming side is measured by its mean, over the lower of two spans: the blend's second half (when it takes over and carries the bass), and the 16 bars after the blend (when it plays on alone), if those are known. Without the second span, a hard trance track came in at its bar 16. That's a kick-only intro about 4 dB down that ran 16 bars past the blend. Now it comes in at bar 48, its full section.
+       - If it's more than `ENERGY_DROP_DB` (3 dB) lower, the later ones are tried in order. The first with the energy wins.
        - If none has it, the one with the most wins if it beats the first phrase by 3 dB; otherwise the first phrase does. Without `barLevels` it's the first phrase.
      - On the user's playlists this moved 2 entries of 6 blends: intros 10.7 dB down, and 7.2 dB down against an outro 3.6 dB down, came in 16 and 32 bars later. The others were within 1.5 dB. Full-band level alone separated them poorly (7 dB and 5 dB), because a drums-only intro is nearly as loud as the whole song.
      - Blending on a clash was the user's call: with random keys only about 1 pair in 6 is compatible, so cutting on a clash meant cutting almost every time.
@@ -341,6 +344,8 @@ Open: cue points (detected only, or user-editable? per file or per playlist entr
     - its first phrase at equal energy, a later phrase under a louder outro, but not under a quiet outro;
     - within 3 dB, it stays on the first phrase;
     - only where it has a beat, at most 64 bars in, and leaving room for the blend;
+    - where its kick lasts the whole blend rather than running into a breakdown, or failing that where it has the most beat;
+    - later when it would drop to a thinner stretch right after the blend, and not fooled by a fill in the playing song;
     - the first phrase without bar levels;
   - phase within 1 ms over 64 bars;
   - equal-power blend levels and the bass swap;

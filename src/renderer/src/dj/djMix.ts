@@ -83,6 +83,8 @@ const ENTRY_STEP_BARS = 16
 const MAX_ENTRY_BARS = 64
 /** How much quieter (dB, each against its own usual level) the incoming song may be as it takes over. */
 const ENERGY_DROP_DB = 3
+// The share of a blend the incoming song must keep its kick for, so a blend doesn't run into its breakdown.
+const MIN_BEAT_SHARE = 0.9
 
 export function secondsPerBeat(bpm: number): number {
   return 60 / bpm
@@ -152,19 +154,25 @@ function mixOutLine(grid: BeatGrid, bars: number, end: number): number {
  * How much energy a song has between two of its file times, against its own louder parts (dB; 0 is as much as usual),
  * or undefined if that isn't known. It's the average of the whole sound's level and the low end's, each against the
  * song's 75th-percentile bar: an intro of drums alone can be nearly as loud as the full song but lack its bassline.
+ * `typical` takes the median bar rather than the mean, so a bar or two of fill or break doesn't count.
  */
-function energyBetween(grid: BeatGrid, from: number, to: number): number | undefined {
+function energyBetween(grid: BeatGrid, from: number, to: number, typical = false): number | undefined {
   const levels = grid.barLevels
   if (!levels) return undefined
   const bar = 4 * secondsPerBeat(grid.bpm)
   const first = Math.max(0, Math.round((from - levels.from) / bar))
   const last = Math.min(levels.db.length, Math.round((to - levels.from) / bar))
   if (last <= first) return undefined
-  const against = (db: number[]): number => {
-    const usual = [...db].sort((a, b) => a - b)[Math.floor(db.length * 0.75)]
-    return db.slice(first, last).reduce((total, level) => total + level - usual, 0) / (last - first)
-  }
-  return (against(levels.db) + against(levels.lowDb)) / 2
+  const usual = (db: number[]): number => [...db].sort((a, b) => a - b)[Math.floor(db.length * 0.75)]
+  const usualDb = usual(levels.db)
+  const usualLow = usual(levels.lowDb)
+  const bars = levels.db
+    .slice(first, last)
+    .map((level, i) => (level - usualDb + levels.lowDb[first + i] - usualLow) / 2)
+  if (!typical) return bars.reduce((total, energy) => total + energy, 0) / bars.length
+  const sorted = bars.sort((a, b) => a - b)
+  const middle = Math.floor(sorted.length / 2)
+  return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2
 }
 
 // Whether the song has a beat at `time`.
@@ -172,12 +180,24 @@ function hasBeatAt(details: DjDetails, time: number): boolean {
   return details.sections.some((section) => section.kind === 'beat' && section.start <= time && time < section.end)
 }
 
+// The share (0–1) of the span from `from` to `to` that has a beat (kicks to match), from the song's sections.
+function beatShare(details: DjDetails, from: number, to: number): number {
+  if (to <= from) return 0
+  const kicking = details.sections
+    .filter((section) => section.kind === 'beat')
+    .reduce((total, section) => total + Math.max(0, Math.min(to, section.end) - Math.max(from, section.start)), 0)
+  return kicking / (to - from)
+}
+
 /**
- * Where the incoming song comes in, for a blend from `startAt` to `end` (outgoing file time), as a DJ cues it: its
- * first phrase, unless that leaves it with clearly less energy than the outgoing song as it takes over (its level over
- * the blend's second half, against the outgoing song's over the first, each against its own usual level). Then the
- * first later phrase line with a beat that has the energy (up to `MAX_ENTRY_BARS` in), or failing that the one with
- * the most.
+ * Where the incoming song comes in, for a blend from `startAt` to `end` (outgoing file time), as a DJ cues it: a
+ * phrase line (its first, or one every `ENTRY_STEP_BARS` up to `MAX_ENTRY_BARS` in) where it keeps its kick for the
+ * whole blend, so beats are matched against beats rather than blended into a breakdown. Of those (or, if none keeps
+ * it, those with the most beat), its first phrase, unless that leaves it with clearly less energy than the outgoing
+ * song as it takes over (its level over the blend's second half, against the outgoing song's typical bar over the
+ * first, each against its own usual level) or as it plays on alone (the same over the phrase after the blend, when
+ * that's known): a thin intro that outlasts the blend still drops the energy. Then the first later one that has the
+ * energy, or failing that the one with the most.
  */
 function entryPoint(
   outGrid: BeatGrid,
@@ -189,22 +209,28 @@ function entryPoint(
 ): number {
   const details = incoming.details!
   const length = (end - startAt) * ratio
-  const target = energyBetween(outGrid, startAt, (startAt + end) / 2)
+  const target = energyBetween(outGrid, startAt, (startAt + end) / 2, true)
   const phrase = ENTRY_STEP_BARS * 4 * secondsPerBeat(inGrid.bpm)
-  const candidates: { from: number; energy: number }[] = []
+  const candidates: { from: number; beats: number; energy: number | undefined }[] = []
   for (let step = 0; step <= MAX_ENTRY_BARS / ENTRY_STEP_BARS; step++) {
     const from = inGrid.phraseStart + step * phrase
     if (from + length > Math.min(incoming.duration, details.analysedSeconds)) break
     if (step > 0 && !hasBeatAt(details, from + 0.01)) continue
-    const energy = energyBetween(inGrid, from + length / 2, from + length)
-    if (energy === undefined) break
-    candidates.push({ from, energy })
+    const beats = beatShare(details, from, from + length)
+    const takeover = energyBetween(inGrid, from + length / 2, from + length)
+    const after = energyBetween(inGrid, from + length, from + length + phrase)
+    const energy = takeover === undefined || after === undefined ? takeover : Math.min(takeover, after)
+    candidates.push({ from, beats, energy })
   }
-  if (target === undefined || candidates.length === 0) return inGrid.phraseStart
-  const enough = candidates.find((candidate) => candidate.energy >= target - ENERGY_DROP_DB)
+  if (candidates.length === 0) return inGrid.phraseStart
+  const mostBeats = Math.max(...candidates.map((candidate) => candidate.beats))
+  const kicking = candidates.filter((candidate) => candidate.beats >= Math.min(MIN_BEAT_SHARE, mostBeats) - 1e-9)
+  const measured = kicking.filter((candidate) => candidate.energy !== undefined) as { from: number; energy: number }[]
+  if (target === undefined || measured.length === 0) return kicking[0].from
+  const enough = measured.find((candidate) => candidate.energy >= target - ENERGY_DROP_DB)
   if (enough) return enough.from
-  const loudest = candidates.reduce((best, candidate) => (candidate.energy > best.energy ? candidate : best))
-  return loudest.energy >= candidates[0].energy + ENERGY_DROP_DB ? loudest.from : candidates[0].from
+  const loudest = measured.reduce((best, candidate) => (candidate.energy > best.energy ? candidate : best))
+  return loudest.energy >= measured[0].energy + ENERGY_DROP_DB ? loudest.from : measured[0].from
 }
 
 // The first bar line in the song at or after `time`.
