@@ -122,3 +122,11 @@ export function chords(progression: number[][], { seconds = 20, secondsPerChord 
   }
   return wav(samples)
 }
+
+/** A steady sine tone at `frequency` Hz and `amplitude` (0–1), lasting `seconds`. */
+export function tone(frequency: number, amplitude: number, seconds = 5): Buffer {
+  const rate = 44100
+  const samples = new Float32Array(rate * seconds)
+  for (let i = 0; i < samples.length; i++) samples[i] = Math.sin((2 * Math.PI * frequency * i) / rate) * amplitude
+  return wav(samples)
+}

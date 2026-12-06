@@ -3,6 +3,7 @@ import { basename, extname, join } from 'node:path'
 import initSqlJs from 'sql.js'
 import type { Database as SqlDatabase, SqlValue } from 'sql.js'
 import { MAX_TEMPO_CHANGE, type CreatePlaylistInput, type Playlist, type PlaylistTrack } from '../shared/playlist'
+import { normalisationGain, playlistLoudness } from '../shared/loudness'
 import type { DjDetails } from '../shared/djDetails'
 import type { TrackTags } from './trackMetadata'
 import type { RhythmAnalysis } from './trackRhythm'
@@ -38,23 +39,45 @@ export class PlaylistDatabase {
   }
 
   list(): Playlist[] {
-    const playlists = this.query<Omit<Playlist, 'tracks'>>(
+    const normalising = this.loudnessNormalisationOn()
+    const playlists = this.query<Omit<Playlist, 'tracks' | 'loudness'>>(
       `SELECT playlists.id AS id, title, description, gradient, icon, playlist_images.version AS imageVersion
       FROM playlists LEFT JOIN playlist_images ON playlist_images.playlist_id = playlists.id
       ORDER BY position, playlists.id`,
     )
-    return playlists.map((playlist) => ({
-      ...playlist,
-      tracks: this.query<PlaylistTrack>(
+    return playlists.map((playlist) => {
+      const tracks = this.query<Omit<PlaylistTrack, 'gain'>>(
         `
         SELECT id, file_path AS filePath, title, artist, album, album_artist AS albumArtist,
           track_number AS trackNumber, disc_number AS discNumber, duration_seconds AS durationSeconds, bpm,
-          musical_key AS key, tempo_change AS tempo, position
+          musical_key AS key, tempo_change AS tempo, loudness, position
         FROM playlist_tracks WHERE playlist_id = ? ORDER BY position, id
       `,
         [playlist.id],
-      ),
-    }))
+      )
+      const loudness = normalising ? playlistLoudness(tracks) : null
+      return {
+        ...playlist,
+        loudness,
+        tracks: tracks.map((track) => ({ ...track, gain: normalisationGain(track.loudness, loudness) })),
+      }
+    })
+  }
+
+  /** Whether songs are turned down to match their playlist (on unless switched off with `setLoudnessNormalisation`). */
+  loudnessNormalisationOn(): boolean {
+    const saved = this.query<{ value: string }>('SELECT value FROM app_meta WHERE key = ?', ['loudness_normalisation'])
+    return saved[0]?.value !== 'off'
+  }
+
+  // Switches loudness normalisation on or off for every playlist. Not offered in the window yet.
+  setLoudnessNormalisation(on: boolean): Playlist[] {
+    this.run('INSERT OR REPLACE INTO app_meta (key, value) VALUES (?, ?)', [
+      'loudness_normalisation',
+      on ? 'on' : 'off',
+    ])
+    this.persist()
+    return this.list()
   }
 
   create(input: CreatePlaylistInput): Playlist[] {
@@ -79,7 +102,7 @@ export class PlaylistDatabase {
   }
 
   // Adds files to the end of a playlist, using their tags where `tags` has them and the file name otherwise.
-  // A file already saved in another playlist keeps the tempo, key and DJ details found for it there.
+  // A file already saved in another playlist keeps the tempo, key, DJ details and loudness found for it there.
   addAudioFiles(id: number, filePaths: string[], tags: Map<string, TrackTags> = new Map()): Playlist[] {
     const playlistId = this.requirePlaylist(id)
     this.db.run('BEGIN')
@@ -90,7 +113,7 @@ export class PlaylistDatabase {
           `
           INSERT OR IGNORE INTO playlist_tracks (playlist_id, file_path, title, artist, album, album_artist,
             track_number, disc_number, duration_seconds, tags_read, bpm, tempo_read, musical_key, key_read, dj_details,
-            dj_read, position)
+            dj_read, loudness, loudness_read, position)
           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
             (SELECT bpm FROM playlist_tracks WHERE file_path = ? AND tempo_read = 1 LIMIT 1),
             EXISTS (SELECT 1 FROM playlist_tracks WHERE file_path = ? AND tempo_read = 1),
@@ -98,6 +121,8 @@ export class PlaylistDatabase {
             EXISTS (SELECT 1 FROM playlist_tracks WHERE file_path = ? AND key_read = 1),
             (SELECT dj_details FROM playlist_tracks WHERE file_path = ? AND dj_read = 1 LIMIT 1),
             EXISTS (SELECT 1 FROM playlist_tracks WHERE file_path = ? AND dj_read = 1),
+            (SELECT loudness FROM playlist_tracks WHERE file_path = ? AND loudness_read = 1 LIMIT 1),
+            EXISTS (SELECT 1 FROM playlist_tracks WHERE file_path = ? AND loudness_read = 1),
             (SELECT COALESCE(MAX(position), -1) + 1 FROM playlist_tracks WHERE playlist_id = ?))
         `,
           [
@@ -105,7 +130,7 @@ export class PlaylistDatabase {
             filePath,
             ...song,
             tags.has(filePath) ? 1 : 0,
-            ...[filePath, filePath, filePath, filePath, filePath, filePath],
+            ...Array<string>(8).fill(filePath),
             playlistId,
           ],
         )
@@ -129,9 +154,9 @@ export class PlaylistDatabase {
       `
       INSERT OR IGNORE INTO playlist_tracks (playlist_id, file_path, title, artist, album, album_artist,
         track_number, disc_number, duration_seconds, tags_read, bpm, tempo_read, musical_key, key_read, dj_details,
-        dj_read, position)
+        dj_read, loudness, loudness_read, position)
       SELECT ?, file_path, title, artist, album, album_artist, track_number, disc_number, duration_seconds, tags_read,
-        bpm, tempo_read, musical_key, key_read, dj_details, dj_read,
+        bpm, tempo_read, musical_key, key_read, dj_details, dj_read, loudness, loudness_read,
         (SELECT COALESCE(MAX(position), -1) + 1 FROM playlist_tracks WHERE playlist_id = ?)
       FROM playlist_tracks WHERE id = ?
     `,
@@ -211,6 +236,44 @@ export class PlaylistDatabase {
   // Saves a file's key (undefined: no key fits it) on every copy of it.
   saveKey(filePath: string, key: string | undefined): void {
     this.run('UPDATE playlist_tracks SET musical_key = ?, key_read = 1 WHERE file_path = ?', [key ?? null, filePath])
+    this.persist()
+  }
+
+  /**
+   * Saved files whose loudness hasn't been measured yet (just added, saved by an older version, or unreadable last
+   * time), each once however many playlists it's in; only those in one playlist when `playlistId` is given.
+   */
+  filesNeedingLoudness(playlistId?: number): string[] {
+    const inPlaylist =
+      playlistId === undefined ? '' : 'AND file_path IN (SELECT file_path FROM playlist_tracks WHERE playlist_id = ?)'
+    return this.query<{ filePath: string }>(
+      `SELECT file_path AS filePath FROM playlist_tracks WHERE loudness_read = 0 ${inPlaylist}
+      GROUP BY file_path ORDER BY MIN(id)`,
+      playlistId === undefined ? [] : [this.requirePlaylist(playlistId)],
+    ).map((row) => row.filePath)
+  }
+
+  // Saves a file's loudness in LUFS (undefined: it's silent) on every copy of it.
+  saveLoudness(filePath: string, loudness: number | undefined): void {
+    this.saveLoudnesses(new Map([[filePath, loudness]]))
+  }
+
+  // Saves several files' loudness (as `saveLoudness`) in one transaction and one save.
+  saveLoudnesses(loudness: Map<string, number | undefined>): void {
+    if (loudness.size === 0) return
+    this.db.run('BEGIN')
+    try {
+      for (const [filePath, lufs] of loudness) {
+        this.run('UPDATE playlist_tracks SET loudness = ?, loudness_read = 1 WHERE file_path = ?', [
+          lufs ?? null,
+          filePath,
+        ])
+      }
+      this.db.run('COMMIT')
+    } catch (error) {
+      this.db.run('ROLLBACK')
+      throw error
+    }
     this.persist()
   }
 
@@ -364,6 +427,8 @@ export class PlaylistDatabase {
       tempo_change: 'REAL NOT NULL DEFAULT 0',
       dj_details: 'TEXT',
       dj_read: 'INTEGER NOT NULL DEFAULT 0',
+      loudness: 'REAL',
+      loudness_read: 'INTEGER NOT NULL DEFAULT 0',
     }
     for (const [name, definition] of Object.entries(added)) {
       if (!columns.has(name)) this.run(`ALTER TABLE playlist_tracks ADD COLUMN ${name} ${definition}`)

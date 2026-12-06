@@ -19,6 +19,7 @@ The reference below is meant to answer most questions without reading code. When
 | `src/main/playlistDatabase.ts` | The whole database: `PlaylistDatabase` class (open, schema, migration, queries, persistence), `openPlaylistDatabase(userDataPath)`, `songDetails()`, `tempoDetectorVersion`, starter playlists |
 | `src/main/playlistDatabase.test.ts` | Tests against a real sql.js database in a temp folder, including upgrading a hand-built "older version" database |
 | `src/main/playlistImage.ts` | `preparePlaylistImage()`: turns a picked image into the JPEG stored in `playlist_images` (centred square, ≤ 512 px) |
+| `src/shared/loudness.ts` | `MIN_PLAYLIST_LOUDNESS`, `playlistLoudness()` and `normalisationGain()`: how `list()` derives each playlist's loudness level and each entry's gain from the stored per-file loudness (the renderer's fake desktop uses them too) |
 | `src/main/trackMetadata.ts` | `TrackTags` (the tag fields written to song rows) and their cleaning (text trimmed and capped at 500 chars) |
 
 ## Engine and storage
@@ -79,13 +80,15 @@ One row per **song in a playlist** (a playlist entry). The same file in two play
 | `dj_read` | `INTEGER NOT NULL DEFAULT 0` (migrated) | file | 1 once DJ details were found (set together with `tempo_read` by `saveRhythm`); rows at 0 are queued by `filesNeedingRhythm()` |
 | `musical_key` | `TEXT` (migrated) | file | E.g. `Ebm`, `F#`; selected `AS key` (`key` is reserved in SQL) |
 | `key_read` | `INTEGER NOT NULL DEFAULT 0` (migrated) | file | 1 once the key was found or tried |
+| `loudness` | `REAL` (migrated) | file | Integrated loudness in LUFS to 0.1 (`measureLoudness` in `src/main/trackLoudness.ts`), or NULL until measured or for silence |
+| `loudness_read` | `INTEGER NOT NULL DEFAULT 0` (migrated) | file | 1 once loudness was measured, even when silent; rows at 0 are queued by `filesNeedingLoudness()` |
 | `tempo_change` | `REAL NOT NULL DEFAULT 0` (migrated) | row | User's speed change in percent, ±`MAX_TEMPO_CHANGE`, to 0.1; selected `AS tempo` |
 | `position` | `INTEGER NOT NULL` | row | Order within the playlist |
 | `added_at` | `TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP` | row | Not read by the app |
 
 Constraint: `UNIQUE (playlist_id, file_path)`: a file appears at most once per playlist. Inserts use `INSERT OR IGNORE`, so a duplicate is silently skipped, not an error. No other indexes exist; lookups by `file_path` scan the table, which is fine at personal-library sizes.
 
-"Belongs to **file**" means every row with that `file_path` holds the same value: writes update by `file_path` (`saveTags`, `saveRhythm`, `saveKey`), and new copies copy it from an existing row (`addAudioFiles` copies `bpm/tempo_read`, `musical_key/key_read` and `dj_details/dj_read` from a row whose flag is 1; `addTrack` copies the whole row's file-level columns). "Belongs to **row**" means each playlist entry has its own, and both copies leave it at its default.
+"Belongs to **file**" means every row with that `file_path` holds the same value: writes update by `file_path` (`saveTags`, `saveRhythm`, `saveKey`, `saveLoudness`, and `saveLoudnesses` for a batch in one transaction while songs are added), and new copies copy it from an existing row (`addAudioFiles` copies `bpm/tempo_read`, `musical_key/key_read`, `dj_details/dj_read` and `loudness/loudness_read` from a row whose flag is 1; `addTrack` copies the whole row's file-level columns). "Belongs to **row**" means each playlist entry has its own, and both copies leave it at its default.
 
 ### `app_meta`
 Key/value table (`key TEXT PRIMARY KEY, value TEXT NOT NULL`) for one-off app state:
@@ -95,9 +98,10 @@ Key/value table (`key TEXT PRIMARY KEY, value TEXT NOT NULL`) for one-off app st
 | `starter_playlists_seeded` | `'1'` once the four starter playlists were created, so deleting them doesn't bring them back |
 | `tempo_detector` | Last `tempoDetectorVersion` applied by `retryMissingTempos()` (currently 2) |
 | `rhythm_detector` | Last `rhythmDetectorVersion` applied by `redetectRhythm()` (currently 4; missing counts as 1) |
+| `loudness_normalisation` | `'off'` switches loudness normalisation off for every playlist; anything else (or missing) means on. Read by `loudnessNormalisationOn()`, written by `setLoudnessNormalisation(on)`. The central switch; not reachable from the window yet |
 
 ### Mapping to TypeScript
-The window sees two reads: `list()` (whose playlists carry `imageVersion` from `playlist_images`), and `getDjDetails(trackId)` (over `playlists:dj-details`, for DJ mode, one song at a time). The `list()` `SELECT` aliases columns to the camelCase `Playlist` / `PlaylistTrack` fields in `src/shared/playlist.ts`, with tracks ordered `position, id`. `added_at`, `created_at`, `playlists.position` and the `*_read` flags are not exposed. A column the window needs must be added to that `SELECT` and to the type.
+The window sees two reads: `list()` (whose playlists carry `imageVersion` from `playlist_images`), and `getDjDetails(trackId)` (over `playlists:dj-details`, for DJ mode, one song at a time). The `list()` `SELECT` aliases columns to the camelCase `Playlist` / `PlaylistTrack` fields in `src/shared/playlist.ts`, with tracks ordered `position, id`. `added_at`, `created_at`, `playlists.position` and the `*_read` flags are not exposed. Two fields are derived, not stored: `Playlist.loudness` (`playlistLoudness()`: the quietest measured song, floored at `MIN_PLAYLIST_LOUDNESS`, −18 LUFS; null when none is measured or normalisation is off) and `PlaylistTrack.gain` (`normalisationGain()`: 0–1 to 0.001, never above 1). `list()` computes them per playlist, so adding, removing or measuring a song changes them with no extra write. A column the window needs must be added to that `SELECT` and to the type.
 
 ## Opening sequence
 `PlaylistDatabase.open(filePath)` runs, in order:
@@ -110,17 +114,17 @@ The window sees two reads: `list()` (whose playlists carry `imageVersion` from `
 7. `seedStarterPlaylists()`: once ever, in a transaction.
 8. `persist()`.
 
-Then `index.ts` saves tags for `filesNeedingTags()`, creates the window, and starts the scanners on `filesNeedingRhythm()` (`tempo_read = 0 OR dj_read = 0`) and `filesNeedingKey()` (`key_read = 0`): each file once, however many playlists it's in, in order of `MIN(id)`. `saveRhythm` writes `bpm`, `dj_details` and both flags together.
+Then `index.ts` saves tags for `filesNeedingTags()`, creates the window, and starts the scanners on `filesNeedingRhythm()` (`tempo_read = 0 OR dj_read = 0`), `filesNeedingKey()` (`key_read = 0`) and `filesNeedingLoudness()` (`loudness_read = 0`; given a playlist ID, only that playlist's files, for `playlists:check-loudness` when the window opens a playlist): each file once, however many playlists it's in, in order of `MIN(id)`. `saveRhythm` writes `bpm`, `dj_details` and both flags together.
 
 ## Query helpers
 - `query<T>(sql, params)`: prepared statement, rows as plain objects, always freed in `finally`.
 - `run(sql, params)`: statement with no result.
 - Multi-row writes are wrapped in `BEGIN` / `COMMIT`, with `ROLLBACK` and rethrow on error, then one `persist()`.
 - `songDetails(filePath, tags)` (module level): the seven tag values in column order (title, artist, album, album artist, track, disc, duration) with fallbacks.
-- Always use `?` parameters for values. The only interpolated SQL is the constant `nextPlaylistPosition` subquery and column definitions from the `added` map.
+- Always use `?` parameters for values. The only interpolated SQL is the constant `nextPlaylistPosition` subquery, column definitions from the `added` map, and `filesNeedingLoudness`'s constant playlist filter (the ID itself is a `?`).
 
 ## Tests
-- `src/main/playlistDatabase.test.ts`: each test opens a fresh database in a `mkdtempSync` folder; `reopen()` closes and reopens it to prove a change survived a restart. Describes: starter playlists, creating, renaming, deleting, songs, adding a saved song to another playlist, reordering songs, saving, song details from tags (including "upgrades a database saved by an older version": it builds the original schema by hand with `initSqlJs()`, writes it to disk and opens it), song tempo, DJ details (once per file, shared and copied, found for songs saved earlier; `rhythm(bpm)` builds a scan result), song tempo change, song key, ordering playlists, playlist cover images (saved per playlist, replaced with a higher version, removed, deleted with the playlist, size limits). The "older version" test also checks that old playlists start with no image and can be given one.
+- `src/main/playlistDatabase.test.ts`: each test opens a fresh database in a `mkdtempSync` folder; `reopen()` closes and reopens it to prove a change survived a restart. Describes: starter playlists, creating, renaming, deleting, songs, adding a saved song to another playlist, reordering songs, saving, song details from tags (including "upgrades a database saved by an older version": it builds the original schema by hand with `initSqlJs()`, writes it to disk and opens it), song tempo, DJ details (once per file, shared and copied, found for songs saved earlier; `rhythm(bpm)` builds a scan result), song tempo change, song key, loudness normalisation (the playlist level and its −18 LUFS floor, per-playlist gains, silent and unmeasured songs, copying, per-playlist `filesNeedingLoudness`, the central switch surviving a restart), ordering playlists, playlist cover images (saved per playlist, replaced with a higher version, removed, deleted with the playlist, size limits). The "older version" test also checks that old playlists start with no image and can be given one.
 - New schema work should add: behavior on a fresh database, survival across `reopen()`, and an extension of the "older version" test proving old databases upgrade and keep their data.
 
 ## Pitfalls

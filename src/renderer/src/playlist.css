@@ -879,3 +879,65 @@ ul.library-grid {
     transition: none;
   }
 }
+
+.import-dialog {
+  width: min(320px, calc(100vw - 32px));
+  padding: 22px 20px 18px;
+  border: 1px solid #30302c;
+  border-radius: 8px;
+  background: #1a1a18;
+  color: #e9e8e1;
+  text-align: center;
+}
+
+.import-dialog::backdrop {
+  background: rgba(0, 0, 0, 0.55);
+}
+
+.import-dialog h2 {
+  margin: 10px 0 6px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.import-dialog p {
+  margin: 0;
+  color: #a5a49c;
+  font-size: 11px;
+}
+
+.import-spinner {
+  color: var(--accent);
+  animation: import-spin 0.9s linear infinite;
+}
+
+@keyframes import-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .import-spinner {
+    animation-duration: 3s;
+  }
+}
+
+.import-progress {
+  height: 4px;
+  margin: 16px 0 8px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: #33332e;
+}
+
+.import-progress-fill {
+  height: 100%;
+  background: var(--accent);
+  transition: width 0.2s ease;
+}
+
+.import-dialog .import-count {
+  color: #e9e8e1;
+  font-variant-numeric: tabular-nums;
+}

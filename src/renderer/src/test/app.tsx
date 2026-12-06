@@ -149,6 +149,11 @@ export function keyDetected(title: string, key: string | undefined): void {
   act(() => current.keyDetected(title, key))
 }
 
+/** The main process finished measuring a song's loudness in the background (LUFS; undefined: silent). */
+export function loudnessMeasured(title: string, loudness: number | undefined): void {
+  act(() => current.loudnessMeasured(title, loudness))
+}
+
 /** The player's tempo slider. */
 export function tempoSlider(): HTMLElement {
   return screen.getByRole('slider', { name: 'Tempo' })

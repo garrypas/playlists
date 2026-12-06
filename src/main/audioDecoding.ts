@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import ffmpegStatic from 'ffmpeg-static'
 
 // The bundled ffmpeg can't run from inside the app's asar archive, so packaged apps unpack it next to it.
-function ffmpegPath(): string {
+export function ffmpegPath(): string {
   if (!ffmpegStatic) throw new Error('Audio analysis is not available on this platform.')
   return ffmpegStatic.replace(`app.asar${join('/')}`, `app.asar.unpacked${join('/')}`)
 }

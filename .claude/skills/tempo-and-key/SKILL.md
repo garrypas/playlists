@@ -25,13 +25,13 @@ If the code and this file disagree, the code wins: say so, and fix this file in 
 |---|---|
 | `src/shared/playlist.ts` | `PlaylistTrack.bpm` (number or null), `.key` (string or null), `.tempo` (percent); `MAX_TEMPO_CHANGE = 10`; `PlaylistApi.onChanged` |
 | `src/shared/musicalKey.ts` | Key spellings, `keyName(tonic, minor)`, `transposeKey(key, semitones)`, `camelotCode(key)` (used by DJ mode's harmonic matching). Shared by main and renderer |
-| `src/main/audioDecoding.ts` | `decodeAudio(filePath, { sampleRate, maxSeconds, filter? })`: spawns the bundled `ffmpeg-static` and returns mono `Float32Array` samples. Rewrites `app.asar` to `app.asar.unpacked` in the binary path |
+| `src/main/audioDecoding.ts` | `decodeAudio(filePath, { sampleRate, maxSeconds, filter? })`: spawns the bundled `ffmpeg-static` and returns mono `Float32Array` samples. Rewrites `app.asar` to `app.asar.unpacked` in the binary path (`ffmpegPath()`, also used by loudness measuring in `trackLoudness.ts`; see the `audio-engine` skill) |
 | `src/main/trackRhythm.ts` | `detectRhythm(filePath)` → `RhythmAnalysis` `{ bpm, dj }`: BPM and the DJ details in one pass over the audio. The DJ-detail algorithms belong to the `dj` skill |
 | `src/main/music-tempo.d.ts` | Types for `music-tempo`, including the parameters passed to it |
 | `src/main/trackKey.ts` | `parseKey(tag)`, `keyOfSamples(samples)`, `detectKey(filePath)`: tag first, then the audio |
 | `src/main/backgroundAnalysis.ts` | `analyseInWorker(workerPath, kind, filePath)`, `createBackgroundScanner(detect, onDetected)`, `AnalysisResults` type (`rhythm`, `key`) |
 | `src/main/analysisWorker.ts` | Worker-thread entry. Gets `{ kind, filePath }` and posts back `{ value }` or `{ error }` |
-| `src/main/index.ts` | `rhythmScanner` and `keyScanner`, `scanForMissingDetails()` (after add-audio-files, add-dropped-files and at launch), `sendPlaylistsToWindows()` (on `playlists:changed`), stopping both scanners on `before-quit` |
+| `src/main/index.ts` | `rhythmScanner` and `keyScanner` (and `loudnessScanner`, which uses the same `createBackgroundScanner` without a worker), `scanForMissingDetails()` (after add-audio-files, add-dropped-files and at launch), `sendPlaylistsToWindows()` (on `playlists:changed`), stopping the scanners on `before-quit` |
 | `src/main/playlistDatabase.ts` | `saveRhythm` / `filesNeedingRhythm` (BPM with DJ details), `saveKey` / `filesNeedingKey`, copying bpm, key and DJ details into new copies of a file, `retryMissingTempos` |
 | `electron.vite.config.ts` | Main build inputs `index` and `analysisWorker` (the latter becomes `out/main/analysisWorker.js`) |
 | `src/renderer/src/trackDisplay.ts` | `formatBpm(bpm, tempo)`, `formatPlayerBpm(bpm, tempo)`, `formatKey(key, tempo)`, `semitoneShift(tempo)` |

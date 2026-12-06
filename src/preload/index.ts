@@ -1,6 +1,6 @@
 import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from 'electron'
 import type { DjDetails } from '../shared/djDetails'
-import type { CreatePlaylistInput, Playlist, PlaylistApi } from '../shared/playlist'
+import type { CreatePlaylistInput, ImportProgress, Playlist, PlaylistApi } from '../shared/playlist'
 
 export interface AppInfo {
   name: string
@@ -32,6 +32,7 @@ const desktopApi = {
     setTrackTempo: (trackId: number, percent: number): Promise<Playlist[]> =>
       ipcRenderer.invoke('playlists:set-track-tempo', trackId, percent),
     djDetails: (trackId: number): Promise<DjDetails | null> => ipcRenderer.invoke('playlists:dj-details', trackId),
+    checkLoudness: (id: number): Promise<void> => ipcRenderer.invoke('playlists:check-loudness', id),
     move: (id: number, toIndex: number): Promise<Playlist[]> => ipcRenderer.invoke('playlists:move', id, toIndex),
     chooseImage: (id: number): Promise<Playlist[]> => ipcRenderer.invoke('playlists:choose-image', id),
     removeImage: (id: number): Promise<Playlist[]> => ipcRenderer.invoke('playlists:remove-image', id),
@@ -39,6 +40,11 @@ const desktopApi = {
       const handler = (_event: IpcRendererEvent, playlists: Playlist[]): void => listener(playlists)
       ipcRenderer.on('playlists:changed', handler)
       return () => ipcRenderer.removeListener('playlists:changed', handler)
+    },
+    onImportProgress: (listener: (progress: ImportProgress) => void): (() => void) => {
+      const handler = (_event: IpcRendererEvent, progress: ImportProgress): void => listener(progress)
+      ipcRenderer.on('playlists:import-progress', handler)
+      return () => ipcRenderer.removeListener('playlists:import-progress', handler)
     },
   } satisfies PlaylistApi,
 }

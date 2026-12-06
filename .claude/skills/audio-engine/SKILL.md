@@ -30,6 +30,9 @@ If the code and this file disagree, the code wins: say so, and fix this file in 
 | `src/renderer/src/SongTable.tsx`, `ExploreView.tsx`, `LibraryView.tsx` | Song lists that call back into `App`'s play actions (`playFrom`, `playLibrary`); `LibrarySource` type |
 | `src/renderer/src/TrackArt.tsx` | Artwork from `playlist-audio://artwork/<id>`, falling back to an icon |
 | `src/renderer/src/styles.css`, `playlist.css` | Player bar layout (`.player-*`); the tempo control (`.player-tempo`, `.tempo-readout`, `.tempo-reset`, `.tempo-hit`, `.tempo-track`) |
+| `src/main/trackLoudness.ts` | `measureLoudness(filePath)`: integrated loudness (EBU R128, LUFS to 0.1) from ffmpeg's `ebur128` filter summary over the whole file; undefined for silence (≤ −70), throws for unreadable files, and kills ffmpeg and throws after `MEASURE_TIMEOUT_MS` (2 minutes), so a stuck file can't hold the blocking add dialog open for good. Run by `loudnessScanner` in `index.ts` (no worker: ffmpeg is its own process) |
+| `src/renderer/src/ImportDialog.tsx` | The blocking "Adding N songs…" progress dialog shown while new songs are measured |
+| `src/shared/loudness.ts` | `MIN_PLAYLIST_LOUDNESS` (−18 LUFS), `playlistLoudness(tracks)`, `normalisationGain(loudness, target)`: used by main's `list()` to give each entry its `gain` |
 | `src/main/audioProtocol.ts` | `registerAudioScheme()` (privileged: `standard`, `secure`, `stream`, `supportFetchAPI`, `corsEnabled`; every track response sends `Access-Control-Allow-Origin: *`) and `handleAudioRequests(getTrackFilePath, getPlaylistImage)`: streams `track/<id>` with byte ranges and MIME types, and serves `artwork/<id>` and `playlist-image/<playlistId>` (a playlist's stored cover JPEG) |
 | `src/main/index.ts` | Registers the scheme before ready and the handler after the database opens; the add-files dialog's extension filter; `playlists:set-track-tempo` |
 | `electron.vite.config.ts` | CSP: `media-src 'self' playlist-audio:` and `img-src ... playlist-audio:` |
@@ -56,7 +59,7 @@ Nothing else survives a restart: no last song, position, queue or shuffle. The `
 
 ## How the decks are driven
 Effects act on the **live deck** (`liveAudio()`), in this order (the order matters):
-1. `[volume, muted]`: sets `muted` on both decks. The live deck's `volume` is set here, unless a mix is running, in which case the DJ runner sets both decks' levels through `setDeckLevel`: the mix level on the deck's gain and the volume on the element, or both on the element without Web Audio.
+1. `[volume, muted, liveGain]`: sets `muted` on both decks. The live deck's `volume` is set here to `volume × liveGain`, unless a mix is running, in which case the DJ runner sets both decks' levels through `setDeckLevel`: the mix level on the deck's gain node and `volume × gainOf(that deck's track)` on the element, or all three on the element without Web Audio.
 2. `[tempo, currentTrack?.id, liveDeck]`: `preservesPitch = false`, `defaultPlaybackRate` and `playbackRate` = `1 + tempo / 100`. It must come before effect 4, because loading a new `src` resets the rate to `defaultPlaybackRate`.
 3. `[volume]`: saves the volume to `localStorage`.
 4. `[currentTrack?.id, liveDeck]`:
@@ -80,6 +83,13 @@ Actions:
 - **Starting:** `playTrackNow(index)`, `playFrom(source, track)` (switching source clears the queue and reshuffles if shuffle is on), `playLibrary(source, song?)`, `playFromQueue(position)`, `addToQueue(track)` (queues the playing list's copy by `filePath`).
 - **Controls:** `toggleDjMode()`, `seekTo(seconds)` (clamped; needs `duration`; ends any DJ mix), `seekToPointer`, `changeVolume` (rounds to 0.01 and unmutes), `toggleMute` (unmuting from 0 gives 0.5), `changeTempo` (see below), and the key handlers for the seek, volume and tempo sliders.
 - **Data updates:** `applyPlaylists(updated)` replaces the saved playlists. When playing from Explore or the library, it re-maps `activeTrack`, `resumeFrom`, `queue` and `shuffleOrder` by `filePath`, and stops if the playing song is gone. Background updates arrive through `onChanged` → `applyPlaylistsRef.current`.
+
+## Loudness normalisation
+Main measures each new file's integrated loudness while it's added (`addFilesToPlaylist` in `index.ts`, 4 at a time, before the add call resolves). Meanwhile `ImportDialog.tsx` (a modal `<dialog>`, so the rest of the window is inert; Esc is blocked) shows progress from `onImportProgress`, until the add settles. Older songs are measured in the background (`loudnessScanner`) at launch and when the window opens a playlist (the effect on `[selectedPlaylistId]` calling `checkLoudness`). `list()` gives each playlist a `loudness` level (its quietest measured song, floored at −18 LUFS) and each entry a `gain` (0–1, never above 1; 1 until measured or when the central `app_meta` switch is off).
+- The renderer only multiplies: `gainOf(trackId)` is the entry's `gain` from the open playlist while `source === 'playlist'`, else 1 (Explore and the library aren't normalised). `liveGain = gainOf(currentTrack?.id)`.
+- The volume bar and `volume` state stay as the user set them; only the element's `volume` is scaled, so 100% is the playlist's level and `player().volume` in tests is what's heard (e.g. 50 for a song 6 dB above its playlist's level).
+- A new measurement arrives on `playlists:changed`, changes `liveGain`, and effect 1 re-levels the playing song at once.
+- `loadIncoming` sets the other deck's `src`/`deckTrackIds` before `setDeckLevel(other, 0)`, so the incoming deck takes its own song's gain.
 
 ## Tempo control
 A per-song, per-playlist speed change of ±`MAX_TEMPO_CHANGE` (10%), stored as `tempo_change` on the playlist entry and returned as `PlaylistTrack.tempo`.
@@ -138,10 +148,11 @@ Not verified; check in `npm run dev` before relying on them:
   - `relaunch(playlists)` closes the app and opens it again with the same `localStorage` (the volume, DJ mode).
   - `playTo(seconds)` moves the live deck and also advances any other playing deck by the same real time, at its own speed, as real playback would.
   - DJ helpers: `djModeButton()`, `djStatus()`, `djTrack(bpm, { bars, firstBeat, phraseStart, drops })` (a `DjDetails` for song specs).
+  - Loudness: song specs take `loudness` (LUFS) and `measured: false`; `loudnessMeasured(title, lufs)` simulates a result arriving.
   - Also: `expectPlaying(title)`, `songLoaded(seconds)`, `playTo(seconds)`, `songEnds()`, `songFailsToLoad()`, `playerButton('Play' | 'Pause' | 'Next' | 'Previous' | 'Shuffle')`, `songButton(title)`, `songRow(title)`, `artworkButton(title)`, `volumeLeftAt(percent)`, `tempoSlider()`, `pressOnTempo(...keys)`, `queuePanel()`, `queueContents()`, `queueButton()`.
   - Add to these rather than reaching into the DOM.
 - The fake desktop takes `tempo` in song specs and implements `setTrackTempo` like main (a copied song starts at 0). Tempo saves are debounced, so assert on `desktop.saved()` inside `waitFor`, or fire `pagehide` to save at once.
-- Renderer suites: `playback.test.tsx` (play/pause, next/previous, seeking, shuffle, volume), `queue.test.tsx`, `tempo.test.tsx` ("tempo control"), `explore.test.tsx` and `library.test.tsx` (playing from those sources), `artwork.test.tsx`, `djMode.test.tsx` (see the `dj` skill). Main: `src/main/audioProtocol.test.ts` (streaming, ranges, artwork, playlist cover images, CORS).
+- Renderer suites: `playback.test.tsx` (play/pause, next/previous, seeking, shuffle, volume), `queue.test.tsx`, `tempo.test.tsx` ("tempo control"), `explore.test.tsx` and `library.test.tsx` (playing from those sources), `artwork.test.tsx`, `djMode.test.tsx` (see the `dj` skill), `loudness.test.tsx` (levels per playlist, the floor, late measurements, opening a playlist, Explore, the switch, a DJ mix; "adding songs": the progress dialog, Esc, cancel, drops, failure). Main: `src/main/audioProtocol.test.ts` (streaming, ranges, artwork, playlist cover images, CORS), `trackLoudness.test.ts` (real ffmpeg on generated tones), and the "song loudness" block in `index.test.ts`.
 - Assert on what's heard and shown (`player()`, labels, text), never on component state. Cover the product edge cases: empty playlist, last song, shuffle on, removed or missing songs, switching playlists, duplicates in the queue.
 
 ## Pitfalls

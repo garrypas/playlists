@@ -35,7 +35,7 @@ If the code and this file disagree, the code wins: say so, and fix this file in 
 | `src/shared/djDetails.ts` | `DjDetails`, `BeatGrid`, `DjSection`, `DjSectionKind`: what's known about a file for mixing. Shared, so the renderer can use it in DJ mode |
 | `src/main/trackRhythm.ts` | `detectRhythm(filePath)` → `{ bpm, dj }`: one decode, then BPM, the beat grid, phrase start, sections, drops, loudness and sound bounds. Run on the analysis worker as kind `rhythm` |
 | `src/main/trackRhythm.test.ts` | Detection on generated songs ("finding what a DJ needs to mix a song") |
-| `src/main/test/wav.ts` | `song(bpm, parts, { silenceSeconds })`: a generated dance track from parts in bars (kick, bass pad, off-beat bassline, off-beat hi-hats, level) |
+| `src/main/test/wav.ts` | `song(bpm, parts, { silenceSeconds })`: a generated dance track from parts in bars (kick, bass pad, off-beat bassline, off-beat hi-hats, level). Also `tone(frequency, amplitude, seconds)`, a steady sine used by the loudness tests |
 
 | `src/renderer/src/dj/djMix.ts` | Pure maths: `matchRate`, `keyAtRate`, `keysCompatible`, `planTransition`, `levelsAt`, `incomingTimeAt` / `outgoingTimeAt`, `nudgedRate`, `transitionName`; types `Deck`, `TransitionPlan`, `MixLevels` |
 | `src/renderer/src/dj/djMix.test.ts` | The maths, by musical behavior |
@@ -219,7 +219,7 @@ The phase from every point in the beat (`kickPhase`, version 3), against the hal
 **Engine: two media elements**, the old option A.
 - Two `<audio>` decks stream from `playlist-audio:` as before. The player's volume stays on each element's `volume`.
 - Each deck goes through a lowshelf filter (200 Hz, cut to −30 dB) and then a `GainNode` for its mix level, in one `AudioContext` (`dj/deckEq.ts`). This is set up the first time DJ mode is on, including at launch when it was left on. That needs CORS on the scheme; see `audio-engine` "Platform facts".
-- Mix levels go on the gain with `setTargetAtTime` (0.015 s time constant). Setting `element.volume` every 50 ms stepped the level 20 times a second, which buzzes ("zipper noise"). Without Web Audio (`createDeckEq` returned null), `setDeckLevel` falls back to `element.volume`.
+- Mix levels go on the gain with `setTargetAtTime` (0.015 s time constant). Setting `element.volume` every 50 ms stepped the level 20 times a second, which buzzes ("zipper noise"). Without Web Audio (`createDeckEq` returned null), `setDeckLevel` falls back to `element.volume`. Either way the element's volume also carries the deck's song's loudness-normalisation gain (see the `audio-engine` skill), so each song mixes at its playlist level.
 - Normal playback is unchanged on the live deck.
 - Option B (decoded buffers, sample-exact starts, ~10 MB per minute) was not chosen.
 

@@ -6,7 +6,7 @@ import type { DjDetails } from '../shared/djDetails'
 import type { Playlist } from '../shared/playlist'
 import { openPlaylistDatabase } from './playlistDatabase'
 import { mp3 } from './test/mp3'
-import { beat, chords } from './test/wav'
+import { beat, chords, tone } from './test/wav'
 
 type Handler = (...args: unknown[]) => unknown
 
@@ -123,6 +123,9 @@ const beat124 = (): string => join(music, 'beat-124.wav')
 const beat100 = (): string => join(music, 'beat-100.wav')
 const inAMinor = (): string => join(music, 'a-minor.wav')
 const keyTagged = (): string => join(music, 'key-tagged.mp3')
+const loudTone = (): string => join(music, 'loud.wav')
+const softTone = (): string => join(music, 'soft.wav')
+const whisperTone = (): string => join(music, 'whisper.wav')
 
 const songIn = (playlists: Playlist[], filePath: string) =>
   playlists.flatMap((playlist) => playlist.tracks).find((track) => track.filePath === filePath)
@@ -141,6 +144,10 @@ beforeAll(async () => {
   // Am, Dm, E, Am, as MIDI notes.
   writeFileSync(inAMinor(), chords([[45, 57, 60, 64], [50, 57, 62, 65], [52, 56, 59, 64], [45, 57, 60, 64]]))
   writeFileSync(keyTagged(), mp3({ title: 'Teardrop', key: 'D#m' }))
+  // About -9, -15 and -29 LUFS.
+  writeFileSync(loudTone(), tone(1000, 0.5))
+  writeFileSync(softTone(), tone(1000, 0.25))
+  writeFileSync(whisperTone(), tone(1000, 0.05))
   // Songs saved by a version that didn't read tags, tempos or keys: real files, and one that has since been deleted.
   const earlier = await openPlaylistDatabase(electron.userData)
   earlier.addAudioFiles(earlier.list()[3].id, [savedEarlier(), join(music, 'deleted.mp3'), beat100(), keyTagged()])
@@ -596,5 +603,74 @@ describe('song key', () => {
     const playlists = await invoke('playlists:list')
     expect(songIn(playlists, savedEarlier())?.key).toBeNull()
     expect(songIn(playlists, join(music, 'deleted.mp3'))?.key).toBeNull()
+  })
+})
+
+describe('song loudness', () => {
+  // Waits until every song in the last playlist has been measured.
+  const allMeasured = () =>
+    vi.waitFor(
+      async () => {
+        const tracks = (await invoke('playlists:list')).at(-1)!.tracks
+        expect(tracks.every((track) => track.loudness !== null)).toBe(true)
+      },
+      { timeout: 10_000 },
+    )
+
+  it('is measured while songs are added, turning louder songs down to the quietest, and reports progress', async () => {
+    const playlist = (await invoke('playlists:create', { title: 'Loudness' })).at(-1)!
+    electron.openDialogResult = { canceled: false, filePaths: [loudTone(), softTone()] }
+    const sentBefore = electron.sentToWindow.length
+    const measured = (await invoke('playlists:add-audio-files', playlist.id)).at(-1)!
+    const [loud, soft] = measured.tracks
+    expect(loud.loudness! - soft.loudness!).toBeCloseTo(6, 0)
+    expect(measured.loudness).toBe(soft.loudness)
+    expect(loud.gain).toBeCloseTo(0.5, 1)
+    expect(soft.gain).toBe(1)
+    const progress = electron.sentToWindow
+      .slice(sentBefore)
+      .filter(([channel]) => channel === 'playlists:import-progress')
+      .map(([, value]) => value)
+    expect(progress[0]).toEqual({ done: 0, total: 2 })
+    expect(progress.at(-1)).toEqual({ done: 2, total: 2 })
+  })
+
+  it('is measured while dropped songs are added', async () => {
+    const playlist = (await invoke('playlists:create', { title: 'Dropped loudness' })).at(-1)!
+    const added = (await invoke('playlists:add-dropped-files', playlist.id, [loudTone()])).at(-1)!
+    expect(added.tracks[0].loudness).not.toBeNull()
+  })
+
+  it('still adds songs it can’t measure, leaving them at full level', async () => {
+    const playlist = (await invoke('playlists:create', { title: 'Unmeasurable' })).at(-1)!
+    electron.openDialogResult = { canceled: false, filePaths: [join(music, 'nowhere.mp3')] }
+    const added = (await invoke('playlists:add-audio-files', playlist.id)).at(-1)!
+    expect(added.tracks[0]).toMatchObject({ loudness: null, gain: 1 })
+  })
+
+  it('turns songs down no further than -18 LUFS', async () => {
+    const playlist = (await invoke('playlists:create', { title: 'Quiet one' })).at(-1)!
+    electron.openDialogResult = { canceled: false, filePaths: [softTone(), whisperTone()] }
+    await invoke('playlists:add-audio-files', playlist.id)
+    await allMeasured()
+    const measured = (await invoke('playlists:list')).at(-1)!
+    expect(measured.loudness).toBe(-18)
+    expect(measured.tracks.map((track) => track.gain)).toEqual([expect.closeTo(0.71, 1), 1])
+  })
+
+  it('is checked when the window opens a playlist', async () => {
+    const playlist = (await invoke('playlists:list'))[3]
+    await expect(invoke('playlists:check-loudness', playlist.id)).resolves.toBeUndefined()
+    await vi.waitFor(async () => expect(songIn(await invoke('playlists:list'), beat100())?.loudness).not.toBeNull(), {
+      timeout: 10_000,
+    })
+  })
+
+  it.each(['1', 1.5, 0, null])('rejects checking the playlist %j', async (id) => {
+    await expect(invoke('playlists:check-loudness', id)).rejects.toThrow('Invalid playlist ID.')
+  })
+
+  it('rejects checking a playlist that does not exist', async () => {
+    await expect(invoke('playlists:check-loudness', 99_999)).rejects.toThrow('Playlist not found.')
   })
 })

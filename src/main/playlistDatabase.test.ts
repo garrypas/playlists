@@ -355,6 +355,8 @@ describe('song details from tags', () => {
     expect(db.filesNeedingRhythm()).toEqual(['/music/old.mp3'])
     expect(db.list()[0].tracks[0].key).toBeNull()
     expect(db.filesNeedingKey()).toEqual(['/music/old.mp3'])
+    expect(db.list()[0].tracks[0]).toMatchObject({ loudness: null, gain: 1 })
+    expect(db.filesNeedingLoudness()).toEqual(['/music/old.mp3'])
     // Playlists keep their creation order, and new ones go after them.
     db.create({ title: 'Newer' })
     expect(titles()).toEqual(['Old favourites', 'Newer'])
@@ -563,6 +565,86 @@ describe('song key', () => {
     db.saveRhythm('/music/a.mp3', rhythm(120))
     expect(db.filesNeedingKey()).toEqual(['/music/a.mp3'])
     expect(db.list()[0].tracks[0]).toMatchObject({ bpm: 120, key: null })
+  })
+})
+
+describe('loudness normalisation', () => {
+  function addMeasured(playlistIndex: number, loudness: Record<string, number | undefined>): void {
+    db.addAudioFiles(db.list()[playlistIndex].id, Object.keys(loudness))
+    for (const [filePath, lufs] of Object.entries(loudness)) db.saveLoudness(filePath, lufs)
+  }
+  const gains = (playlistIndex = 0): number[] => db.list()[playlistIndex].tracks.map((track) => track.gain)
+
+  it('plays every song at full level until its loudness is measured', () => {
+    db.addAudioFiles(db.list()[0].id, ['/music/a.mp3', '/music/b.mp3'])
+    expect(db.list()[0].loudness).toBeNull()
+    expect(db.list()[0].tracks.map(({ loudness, gain }) => ({ loudness, gain }))).toEqual([
+      { loudness: null, gain: 1 },
+      { loudness: null, gain: 1 },
+    ])
+    expect(db.filesNeedingLoudness()).toEqual(['/music/a.mp3', '/music/b.mp3'])
+  })
+
+  it('turns louder songs down to the quietest song in the playlist', async () => {
+    addMeasured(0, { '/music/loud.mp3': -8, '/music/quiet.mp3': -14 })
+    await reopen()
+    expect(db.list()[0].loudness).toBe(-14)
+    // 6 dB down is half the level.
+    expect(gains()).toEqual([0.501, 1])
+  })
+
+  it('turns songs down no further than the lowest playlist level, leaving quieter songs as they are', () => {
+    addMeasured(0, { '/music/loud.mp3': -8, '/music/soft.mp3': -15, '/music/whisper.mp3': -30 })
+    expect(db.list()[0].loudness).toBe(-18)
+    expect(gains()).toEqual([0.316, 0.708, 1])
+  })
+
+  it('sets each playlist’s level from its own songs, so a file can play at different levels', () => {
+    addMeasured(0, { '/music/loud.mp3': -8, '/music/quiet.mp3': -14 })
+    addMeasured(1, { '/music/loud.mp3': -8 })
+    expect(db.list()[1].loudness).toBe(-8)
+    expect(gains(1)).toEqual([1])
+    expect(gains(0)).toEqual([0.501, 1])
+  })
+
+  it('leaves silent and unmeasured songs out of the playlist’s level', () => {
+    addMeasured(0, { '/music/loud.mp3': -8, '/music/silent.mp3': undefined })
+    db.addAudioFiles(db.list()[0].id, ['/music/new.mp3'])
+    expect(db.list()[0].loudness).toBe(-8)
+    expect(gains()).toEqual([1, 1, 1])
+    expect(db.filesNeedingLoudness()).toEqual(['/music/new.mp3'])
+  })
+
+  it('keeps the loudness when a song is added to another playlist, without measuring it again', () => {
+    const [first, second, third] = db.list()
+    const song = db.addAudioFiles(first.id, ['/music/a.mp3'])[0].tracks[0]
+    db.saveLoudness('/music/a.mp3', -11)
+    expect(db.addTrack(second.id, song.id)[1].tracks[0].loudness).toBe(-11)
+    expect(db.addAudioFiles(third.id, ['/music/a.mp3'])[2].tracks[0].loudness).toBe(-11)
+    expect(db.filesNeedingLoudness()).toEqual([])
+  })
+
+  it('lists the songs still to measure in one playlist', () => {
+    const [first, second] = db.list()
+    db.addAudioFiles(first.id, ['/music/a.mp3', '/music/b.mp3'])
+    db.addAudioFiles(second.id, ['/music/c.mp3', '/music/a.mp3'])
+    db.saveLoudness('/music/b.mp3', -10)
+    expect(db.filesNeedingLoudness(first.id)).toEqual(['/music/a.mp3'])
+    expect(db.filesNeedingLoudness(second.id)).toEqual(['/music/a.mp3', '/music/c.mp3'])
+    expect(() => db.filesNeedingLoudness(9999)).toThrow('Playlist not found.')
+  })
+
+  it('can be switched off for every playlist, and stays off after a restart', async () => {
+    addMeasured(0, { '/music/loud.mp3': -8, '/music/quiet.mp3': -14 })
+    expect(db.loudnessNormalisationOn()).toBe(true)
+    db.setLoudnessNormalisation(false)
+    await reopen()
+    expect(db.loudnessNormalisationOn()).toBe(false)
+    expect(db.list()[0].loudness).toBeNull()
+    expect(gains()).toEqual([1, 1])
+    // Songs are still measured, so switching it back on needs no wait.
+    expect(db.list()[0].tracks.map((track) => track.loudness)).toEqual([-8, -14])
+    expect(db.setLoudnessNormalisation(true)[0].loudness).toBe(-14)
   })
 })
 

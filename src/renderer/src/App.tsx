@@ -28,6 +28,7 @@ import type { DjDetails } from '../../shared/djDetails'
 import {
   isAudioFileName,
   MAX_TEMPO_CHANGE as MAX_TEMPO,
+  type ImportProgress,
   type Playlist,
   type PlaylistTrack,
 } from '../../shared/playlist'
@@ -44,6 +45,7 @@ import {
 import { ExploreView } from './ExploreView'
 import { LibraryView, type LibrarySource } from './LibraryView'
 import { NameDialog } from './NameDialog'
+import { ImportDialog } from './ImportDialog'
 import { PlaylistCover } from './PlaylistCover'
 import { TrackArt } from './TrackArt'
 import {
@@ -197,6 +199,8 @@ function App() {
   const volumeTrackRef = useRef<HTMLDivElement>(null)
   const tempoTrackRef = useRef<HTMLDivElement>(null)
   const [nameDialog, setNameDialog] = useState<'create' | 'rename' | null>(null)
+  // How far adding songs has got (main measures each one first); the window is blocked while it's set.
+  const [importProgress, setImportProgress] = useState<ImportProgress | null>(null)
   // Track ids in play order while shuffle is on; null when it's off.
   const [shuffleOrder, setShuffleOrder] = useState<number[] | null>(null)
   const [queueOpen, setQueueOpen] = useState(false)
@@ -249,6 +253,13 @@ function App() {
     from === 'playlist' ? (selectedPlaylist?.tracks ?? []) : librarySourceTracks(from, songs)
   const playingTracks = tracksFor(source)
   const currentTrack: PlaylistTrack | undefined = playingTracks[activeTrack]
+  // Loudness normalisation: in a playlist, each song plays at its gain (main turns louder songs down to the playlist's
+  // level), so 100% volume is that level. Explore and the library aren't playlists, so they play songs as they are.
+  function gainOf(trackId: number | null | undefined): number {
+    if (source !== 'playlist' || trackId == null) return 1
+    return selectedPlaylist?.tracks.find((track) => track.id === trackId)?.gain ?? 1
+  }
+  const liveGain = gainOf(currentTrack?.id)
   // The volume as heard (0–100): zero while muted.
   const audibleLevel = muted ? 0 : Math.round(volume * 100)
   const audible = audibleLevel > 0
@@ -290,14 +301,22 @@ function App() {
     return (liveDeckRef.current === 0 ? deckB : deckA).current
   }
 
-  // During a mix, the levels come from the mix; otherwise the live deck plays at the volume.
+  // During a mix, the levels come from the mix; otherwise the live deck plays at the volume, times the song's gain.
   useEffect(() => {
     for (const deck of [deckA.current, deckB.current]) if (deck) deck.muted = muted
     const audio = liveAudio()
     if (!audio) return
-    audio.volume = volume
+    audio.volume = volume * liveGain
     if (mixRef.current) djTickRef.current()
-  }, [volume, muted])
+  }, [volume, muted, liveGain])
+
+  // Opening a playlist makes sure its songs' loudness has been measured; results arrive through `onChanged`.
+  useEffect(() => {
+    if (selectedPlaylistId === null) return
+    window.desktop.playlists.checkLoudness(selectedPlaylistId).catch(() => {
+      // Songs that weren't measured are measured at the next launch.
+    })
+  }, [selectedPlaylistId])
 
   // Loading a new song resets the speed to the default, so both are set to the playing song's tempo.
   // Pitch moves with the speed, like a turntable: Chromium's pitch-keeping time-stretch makes music stutter.
@@ -435,14 +454,15 @@ function App() {
     setMixState(next)
   }
 
-  // A deck's level in a mix (0–1, times the volume): on its gain, which glides between updates, or, without Web Audio,
-  // on the element.
+  // A deck's level in a mix (0–1, times the volume and its song's loudness gain): on its gain node, which glides
+  // between updates, or, without Web Audio, on the element.
   function setDeckLevel(deck: HTMLAudioElement, level: number): void {
+    const songVolume = volume * gainOf(deckTrackIds.current[deck === deckA.current ? 0 : 1])
     if (deckEq.current) {
       deckEq.current.setLevel(deck, level)
-      deck.volume = volume
+      deck.volume = songVolume
     } else {
-      deck.volume = Math.min(1, Math.max(0, level)) * volume
+      deck.volume = Math.min(1, Math.max(0, level)) * songVolume
     }
   }
 
@@ -471,14 +491,14 @@ function App() {
     const otherDeck = liveDeckRef.current === 0 ? 1 : 0
     if (!other) return
     const { plan } = current
-    setDeckLevel(other, 0)
-    const atStart = levelsAt(plan, plan.startAt)
-    deckEq.current?.setBass(other, atStart.inLows)
-    deckEq.current?.setFilters(other, 0, atStart.inLowPass)
     if (deckTrackIds.current[otherDeck] !== current.incomingId) {
       other.src = `playlist-audio://track/${current.incomingId}`
       deckTrackIds.current[otherDeck] = current.incomingId
     }
+    setDeckLevel(other, 0)
+    const atStart = levelsAt(plan, plan.startAt)
+    deckEq.current?.setBass(other, atStart.inLows)
+    deckEq.current?.setFilters(other, 0, atStart.inLowPass)
     other.preservesPitch = false
     other.defaultPlaybackRate = plan.incomingRate
     other.playbackRate = plan.incomingRate
@@ -769,6 +789,7 @@ function App() {
   const applyPlaylistsRef = useRef(applyPlaylists)
   applyPlaylistsRef.current = applyPlaylists
   useEffect(() => window.desktop.playlists.onChanged((updated) => applyPlaylistsRef.current(updated)), [])
+  useEffect(() => window.desktop.playlists.onImportProgress(setImportProgress), [])
 
   async function addToPlaylist(song: LibrarySong, playlistId: number): Promise<boolean> {
     try {
@@ -967,6 +988,8 @@ function App() {
       applyPlaylists(await window.desktop.playlists.addAudioFiles(selectedPlaylist.id))
     } catch (error) {
       window.alert(error instanceof Error ? error.message : 'Could not add audio files.')
+    } finally {
+      setImportProgress(null)
     }
   }
 
@@ -998,6 +1021,8 @@ function App() {
       )
     } catch (error) {
       window.alert(error instanceof Error ? error.message : 'Could not add audio files.')
+    } finally {
+      setImportProgress(null)
     }
   }
 
@@ -1914,6 +1939,7 @@ function App() {
           onClose={() => setNameDialog(null)}
         />
       )}
+      {importProgress && <ImportDialog progress={importProgress} />}
     </main>
   )
 }

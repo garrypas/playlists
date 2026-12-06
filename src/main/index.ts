@@ -1,12 +1,21 @@
 import { app, BrowserWindow, dialog, ipcMain, session } from 'electron'
 import { stat } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
-import { AUDIO_EXTENSIONS, IMAGE_EXTENSIONS, isAudioFileName, MAX_TEMPO_CHANGE, type CreatePlaylistInput } from '../shared/playlist'
+import {
+  AUDIO_EXTENSIONS,
+  IMAGE_EXTENSIONS,
+  isAudioFileName,
+  MAX_TEMPO_CHANGE,
+  type CreatePlaylistInput,
+  type ImportProgress,
+  type Playlist,
+} from '../shared/playlist'
 import { handleAudioRequests, registerAudioScheme } from './audioProtocol'
 import { openPlaylistDatabase, PlaylistDatabase } from './playlistDatabase'
 import { readTagsForFiles } from './trackMetadata'
 import { preparePlaylistImage } from './playlistImage'
 import { analyseInWorker, createBackgroundScanner } from './backgroundAnalysis'
+import { measureLoudness } from './trackLoudness'
 
 registerAudioScheme()
 
@@ -35,9 +44,56 @@ const keyScanner = createBackgroundScanner(
   },
 )
 
+// Loudness is measured by an ffmpeg process, so it doesn't need a worker thread.
+const loudnessScanner = createBackgroundScanner(measureLoudness, (filePath, loudness) => {
+  playlistDatabase.saveLoudness(filePath, loudness)
+  sendPlaylistsToWindows()
+})
+
+// How many files are measured at once while songs are added (each is its own ffmpeg process).
+const IMPORT_MEASURE_CONCURRENCY = 4
+
+function sendImportProgress(progress: ImportProgress): void {
+  for (const window of BrowserWindow.getAllWindows()) window.webContents.send('playlists:import-progress', progress)
+}
+
+// Adds files to a playlist and measures the loudness of any not measured before, a few at a time, before returning, so
+// no song is heard before its playlist level is known. The window is told how far it's got, and blocks input meanwhile.
+// A file that can't be measured is left for the background scanner.
+async function addFilesToPlaylist(playlistId: number, filePaths: string[]): Promise<Playlist[]> {
+  const total = filePaths.length
+  let done = 0
+  sendImportProgress({ done, total })
+  try {
+    playlistDatabase.addAudioFiles(playlistId, filePaths, await readTagsForFiles(filePaths))
+    const unmeasured = new Set(playlistDatabase.filesNeedingLoudness(playlistId))
+    const toMeasure = filePaths.filter((filePath) => unmeasured.has(filePath))
+    done = total - toMeasure.length
+    sendImportProgress({ done, total })
+    const measured = new Map<string, number | undefined>()
+    let next = 0
+    async function measureNext(): Promise<void> {
+      for (let filePath = toMeasure[next++]; filePath !== undefined; filePath = toMeasure[next++]) {
+        try {
+          measured.set(filePath, await measureLoudness(filePath))
+        } catch {
+          // Missing or undecodable: the background scanner tries again later.
+        }
+        sendImportProgress({ done: ++done, total })
+      }
+    }
+    await Promise.all(Array.from({ length: Math.min(IMPORT_MEASURE_CONCURRENCY, toMeasure.length) }, measureNext))
+    playlistDatabase.saveLoudnesses(measured)
+  } finally {
+    scanForMissingDetails()
+  }
+  return playlistDatabase.list()
+}
+
 function scanForMissingDetails(): void {
   rhythmScanner.scan(playlistDatabase.filesNeedingRhythm())
   keyScanner.scan(playlistDatabase.filesNeedingKey())
+  loudnessScanner.scan(playlistDatabase.filesNeedingLoudness())
 }
 
 // Packaged apps get their icon from the bundle; in dev the app runs inside the stock Electron binary, so use ours.
@@ -149,6 +205,9 @@ ipcMain.handle('playlists:set-track-tempo', (_event, trackId: unknown, percent: 
 ipcMain.handle('playlists:dj-details', (_event, trackId: unknown) =>
   playlistDatabase.getDjDetails(requireId(trackId, 'track')),
 )
+ipcMain.handle('playlists:check-loudness', (_event, id: unknown) => {
+  loudnessScanner.scan(playlistDatabase.filesNeedingLoudness(requireId(id, 'playlist')))
+})
 ipcMain.handle('playlists:move', (_event, id: unknown, toIndex: unknown) =>
   playlistDatabase.movePlaylist(requireId(id, 'playlist'), requireIndex(toIndex, 'playlist')),
 )
@@ -159,20 +218,14 @@ ipcMain.handle('playlists:add-audio-files', async (_event, id: unknown) => {
     filters: [{ name: 'Audio', extensions: [...AUDIO_EXTENSIONS] }],
   })
   if (result.canceled || result.filePaths.length === 0) return playlistDatabase.list()
-  const tags = await readTagsForFiles(result.filePaths)
-  const playlists = playlistDatabase.addAudioFiles(playlistId, result.filePaths, tags)
-  scanForMissingDetails()
-  return playlists
+  return addFilesToPlaylist(playlistId, result.filePaths)
 })
 
 ipcMain.handle('playlists:add-dropped-files', async (_event, id: unknown, paths: unknown) => {
   const playlistId = requireId(id, 'playlist')
   const filePaths = await requireDroppedAudioPaths(paths)
   if (filePaths.length === 0) return playlistDatabase.list()
-  const tags = await readTagsForFiles(filePaths)
-  const playlists = playlistDatabase.addAudioFiles(playlistId, filePaths, tags)
-  scanForMissingDetails()
-  return playlists
+  return addFilesToPlaylist(playlistId, filePaths)
 })
 
 ipcMain.handle('playlists:choose-image', async (_event, id: unknown) => {
@@ -211,8 +264,8 @@ app.whenReady().then(async () => {
       (playlistId) => playlistDatabase.getPlaylistImage(playlistId),
     )
     createWindow()
-    // Songs whose tempo, DJ details or key weren't found last time (added just before quitting, saved by an older
-    // version, or unreadable) are scanned again.
+    // Songs whose tempo, DJ details, key or loudness weren't found last time (added just before quitting, saved by an
+    // older version, or unreadable) are scanned again.
     scanForMissingDetails()
 
     app.on('activate', () => {
@@ -231,5 +284,6 @@ app.on('window-all-closed', () => {
 app.on('before-quit', () => {
   rhythmScanner.stop()
   keyScanner.stop()
+  loudnessScanner.stop()
   playlistDatabase?.close()
 })

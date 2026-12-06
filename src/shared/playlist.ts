@@ -23,6 +23,17 @@ export interface PlaylistTrack {
    * -MAX_TEMPO_CHANGE to MAX_TEMPO_CHANGE in steps of 0.1. Pitch moves with it, like a turntable. 0 until changed.
    */
   tempo: number
+  /**
+   * How loud the file is over its whole length (integrated loudness, in LUFS), measured after the song is added. Null
+   * until then, or for silence.
+   */
+  loudness: number | null
+  /**
+   * The level (0–1) this song plays at so it's no louder than the rest of its playlist (`Playlist.loudness`): the
+   * player's volume is multiplied by it, so 100% volume is the playlist's level. 1 when the song is already at or below
+   * it, its loudness isn't known yet, or loudness normalisation is off.
+   */
+  gain: number
   position: number
 }
 
@@ -49,11 +60,23 @@ export interface Playlist {
    * gradient and symbol. The image itself is served at `playlist-audio://playlist-image/<id>?v=<imageVersion>`.
    */
   imageVersion: number | null
+  /**
+   * The level (LUFS) loudness normalisation brings the playlist's songs down to: its quietest measured song's
+   * loudness, but no lower than `MIN_PLAYLIST_LOUDNESS` (`loudness.ts`). Null while no song's loudness is known, or
+   * when loudness normalisation is off.
+   */
+  loudness: number | null
   tracks: PlaylistTrack[]
 }
 
 /** The image file types a playlist cover can be chosen from (lower case, without the dot). */
 export const IMAGE_EXTENSIONS = ['jpg', 'jpeg', 'png'] as const
+
+/** How far adding songs has got: `done` of `total` files read and measured. */
+export interface ImportProgress {
+  done: number
+  total: number
+}
 
 export interface CreatePlaylistInput {
   title: string
@@ -65,6 +88,10 @@ export interface PlaylistApi {
   create(input: CreatePlaylistInput): Promise<Playlist[]>
   rename(id: number, title: string): Promise<Playlist[]>
   remove(id: number): Promise<Playlist[]>
+  /**
+   * Lets the user pick audio files in the system dialog and adds them to the end of a playlist, measuring each new
+   * file's loudness before it resolves (progress arrives through `onImportProgress`).
+   */
   addAudioFiles(id: number): Promise<Playlist[]>
   /**
    * Adds audio files the user dragged in from Finder or Explorer to the end of a playlist, like `addAudioFiles`.
@@ -82,6 +109,11 @@ export interface PlaylistApi {
    * background analysis has run. Shared by every copy of the file.
    */
   djDetails(trackId: number): Promise<DjDetails | null>
+  /**
+   * Called when a playlist is opened: measures, in the background, any of its songs whose loudness isn't known yet.
+   * Each result arrives through `onChanged`.
+   */
+  checkLoudness(id: number): Promise<void>
   /** Moves a playlist to `toIndex` in the list of playlists. */
   move(id: number, toIndex: number): Promise<Playlist[]>
   /**
@@ -96,4 +128,9 @@ export interface PlaylistApi {
    * Returns a function that stops listening.
    */
   onChanged(listener: (playlists: Playlist[]) => void): () => void
+  /**
+   * Calls `listener` while `addAudioFiles` or `addDroppedFiles` is adding songs: first with `done` 0 once the files
+   * are known, then after each file is measured. Returns a function that stops listening.
+   */
+  onImportProgress(listener: (progress: ImportProgress) => void): () => void
 }
