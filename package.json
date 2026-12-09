@@ -84,5 +84,15 @@
       "oneClick": false,
       "allowToChangeInstallationDirectory": true
     }
+  },
+  "overrides": {
+    "app-builder-lib": {
+      "tar": "^8.1.5"
+    },
+    "node-gyp": {
+      "tar": "^8.1.5"
+    },
+    "minimatch@^9.0.0": "^11.0.11",
+    "minimatch@^10.0.0": "^11.0.11"
   }
 }
