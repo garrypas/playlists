@@ -83,6 +83,17 @@ export interface CreatePlaylistInput {
   description?: string
 }
 
+/** What the window can ask of itself as a desktop window. */
+export interface AppWindowApi {
+  /**
+   * Fills the screen with the window, or puts it back. A window that was already full screen before it was asked stays
+   * that way when put back.
+   */
+  setFullScreen(fullScreen: boolean): Promise<void>
+  /** Calls `listener` when the window has entered or left full screen, however that happened. Returns a function that stops listening. */
+  onFullScreenChanged(listener: (fullScreen: boolean) => void): () => void
+}
+
 export interface PlaylistApi {
   list(): Promise<Playlist[]>
   create(input: CreatePlaylistInput): Promise<Playlist[]>

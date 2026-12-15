@@ -99,6 +99,9 @@ function scanForMissingDetails(): void {
 // Packaged apps get their icon from the bundle; in dev the app runs inside the stock Electron binary, so use ours.
 const devIcon = app.isPackaged ? undefined : join(__dirname, '../../build/icon.png')
 
+// Windows the app itself made full screen (for the visual effects), as opposed to the user.
+const filledByApp = new WeakSet<BrowserWindow>()
+
 function createWindow(): void {
   const window = new BrowserWindow({
     width: 1240,
@@ -116,6 +119,16 @@ function createWindow(): void {
     },
   })
 
+  const sendFullScreen = (fullScreen: boolean): void => {
+    // Closing a full-screen window leaves full screen on the way out.
+    if (!window.isDestroyed()) window.webContents.send('window:full-screen-changed', fullScreen)
+  }
+  window.on('enter-full-screen', () => sendFullScreen(true))
+  window.on('leave-full-screen', () => {
+    filledByApp.delete(window)
+    sendFullScreen(false)
+  })
+
   if (process.env.ELECTRON_RENDERER_URL) {
     void window.loadURL(process.env.ELECTRON_RENDERER_URL)
   } else {
@@ -128,6 +141,19 @@ ipcMain.handle('app:get-info', () => ({
   version: app.getVersion(),
   platform: process.platform,
 }))
+
+// Full screen goes through here, not the web page's own full-screen request, because the app grants no web permissions.
+ipcMain.handle('window:set-full-screen', (event, fullScreen: unknown) => {
+  if (typeof fullScreen !== 'boolean') throw new Error('Invalid full screen setting.')
+  const window = BrowserWindow.fromWebContents(event.sender)
+  if (!window) return
+  if (fullScreen && !window.isFullScreen()) {
+    filledByApp.add(window)
+    window.setFullScreen(true)
+  } else if (!fullScreen && filledByApp.delete(window)) {
+    window.setFullScreen(false)
+  }
+})
 
 function requireId(value: unknown, label: string): number {
   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1) throw new Error(`Invalid ${label} ID.`)

@@ -58,9 +58,9 @@ The reference below says what to check and what the codebase does today. When yo
 14. **Don't log user data.** File paths (which contain user and folder names), tags, playlist names and database contents stay out of `console.*`, error dialogs beyond the message needed, and crash output. Today `src/` has no `console.*` calls outside tests; a new one needs a reason and must log IDs or counts, not contents.
 
 ## Rules: Electron and IPC hardening
-15. Keep `contextIsolation: true`, `nodeIntegration: false`, `sandbox: true`; the window-open, navigation, webview and permission denials in `index.ts`; and the production CSP in `electron.vite.config.ts`. Loosening any of them needs a specific, stated need, and never applies to production builds just to make dev mode work.
+15. Keep `contextIsolation: true`, `nodeIntegration: false`, `sandbox: true`; the window-open, navigation, webview and permission denials in `index.ts`; and the production CSP in `electron.vite.config.ts`. Loosening any of them needs a specific, stated need, and never applies to production builds just to make dev mode work. Full screen for the visual effects goes through `window:set-full-screen` (one validated boolean, acting only on the sender's window), so the web `fullscreen` permission stays denied too.
 16. Custom protocol handlers (`audioProtocol.ts`) resolve IDs through the database and must never serve a path taken from the URL.
-    - `playlist-audio:` is registered `corsEnabled` and answers `Access-Control-Allow-Origin: *`. DJ mode routes its `<audio crossOrigin="anonymous">` decks through Web Audio for the bass filters, and Web Audio hears only silence without CORS.
+    - `playlist-audio:` is registered `corsEnabled` and answers `Access-Control-Allow-Origin: *`. DJ mode routes its `<audio crossOrigin="anonymous">` decks through Web Audio for the bass filters, the visual effects listen to the same graph, and Web Audio hears only silence without CORS.
     - That's acceptable only because the scheme is reachable solely from this app's own window (no navigation, popups or webviews), and it serves only saved songs, their artwork and playlist cover images, by ID. Keep it that way, and never add credentials or cookies to it.
     - `playlists:dj-details` returns one song's analysis by `requireId`'d track ID, read only.
 

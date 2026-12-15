@@ -50,6 +50,16 @@ vi.mock('electron', () => {
     constructor(public options: { webPreferences: Record<string, unknown> }) {
       electron.windows.push(this)
     }
+    static fromWebContents = (contents: unknown) => electron.windows.find((item) => (item as BrowserWindow).webContents === contents)
+    listeners = new Map<string, Handler>()
+    fullScreen = false
+    on = (event: string, listener: Handler) => this.listeners.set(event, listener)
+    isDestroyed = () => false
+    isFullScreen = () => this.fullScreen
+    setFullScreen = (on: boolean) => {
+      this.fullScreen = on
+      this.listeners.get(on ? 'enter-full-screen' : 'leave-full-screen')?.()
+    }
     loadURL = vi.fn(async () => {})
     loadFile = vi.fn(async () => {})
     webContents = { send: (...args: unknown[]) => electron.sentToWindow.push(args) }
@@ -214,6 +224,43 @@ describe('window security', () => {
     electron.permissionRequestHandler?.({}, 'media', callback)
     expect(callback).toHaveBeenCalledWith(false)
     expect(electron.permissionCheckHandler?.({}, 'geolocation')).toBe(false)
+  })
+})
+
+describe('full screen', () => {
+  interface FakeWindow {
+    webContents: unknown
+    isFullScreen: () => boolean
+    setFullScreen: (on: boolean) => void
+  }
+  const appWindow = () => electron.windows[0] as unknown as FakeWindow
+  const ask = (value: unknown) =>
+    electron.ipcHandlers.get('window:set-full-screen')!({ sender: appWindow().webContents }, value)
+
+  it('fills the screen when asked, puts the window back, and tells the window both times', () => {
+    electron.sentToWindow.length = 0
+    ask(true)
+    expect(appWindow().isFullScreen()).toBe(true)
+    ask(false)
+    expect(appWindow().isFullScreen()).toBe(false)
+    expect(electron.sentToWindow).toEqual([
+      ['window:full-screen-changed', true],
+      ['window:full-screen-changed', false],
+    ])
+  })
+
+  it('leaves a window the user had already made full screen as it was', () => {
+    appWindow().setFullScreen(true)
+    ask(true)
+    ask(false)
+    expect(appWindow().isFullScreen()).toBe(true)
+    appWindow().setFullScreen(false)
+  })
+
+  it('refuses anything but on or off', () => {
+    expect(() => ask('yes')).toThrow('Invalid full screen setting.')
+    expect(() => ask(undefined)).toThrow('Invalid full screen setting.')
+    expect(appWindow().isFullScreen()).toBe(false)
   })
 })
 

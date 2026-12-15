@@ -122,7 +122,8 @@ class FakeAudioParam {
 class FakeAudioNode {
   next: FakeAudioNode | null = null
   connect<T extends FakeAudioNode>(destination: T): T {
-    this.next = destination
+    // The first connection is the path to the speakers; later ones (the visual effects' analyser) only listen in.
+    this.next ??= destination
     return destination
   }
 }
@@ -143,6 +144,16 @@ class FakeAudioContext {
     const params = { frequency: new FakeAudioParam(350), gain: new FakeAudioParam(), Q: new FakeAudioParam(1) }
     return Object.assign(new FakeAudioNode(), { type: 'lowpass', ...params })
   }
+  createAnalyser(): object {
+    const silence = (samples: Float32Array): void => void samples.fill(0)
+    return Object.assign(new FakeAudioNode(), {
+      context: this,
+      fftSize: 2048,
+      frequencyBinCount: 1024,
+      getFloatFrequencyData: (bins: Float32Array) => void bins.fill(-Infinity),
+      getFloatTimeDomainData: silence,
+    })
+  }
   createGain(): FakeAudioNode & { gain: FakeAudioParam } {
     return Object.assign(new FakeAudioNode(), { gain: new FakeAudioParam(1) })
   }
@@ -153,6 +164,11 @@ class FakeAudioContext {
   }
 }
 window.AudioContext = FakeAudioContext as unknown as typeof AudioContext
+
+// jsdom can't draw. The visual effects get a WebGL that accepts everything and shows nothing; tests can make
+// `getContext` return null to be a computer without graphics acceleration.
+const fakeWebGl = new Proxy({}, { get: (_target, name) => (/^[A-Z]/.test(String(name)) ? 1 : () => ({})) })
+HTMLCanvasElement.prototype.getContext = (() => fakeWebGl) as unknown as HTMLCanvasElement['getContext']
 
 // jsdom doesn't implement modal dialogs, pointer or drag events, or pointer capture.
 HTMLDialogElement.prototype.showModal = function (this: HTMLDialogElement) {

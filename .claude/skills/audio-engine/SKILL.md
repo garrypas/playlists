@@ -9,7 +9,7 @@ Playlists plays audio with **two HTML `<audio>` elements ("decks") in the render
 - The **live deck** plays the current song. The other deck is used only by DJ mode, to play the next song into the current one.
 - Without DJ mode, only deck 0 is ever live.
 - There's no playback library.
-- The first time DJ mode is on (a click, or at launch if it was left on), both decks are routed, permanently, through a small Web Audio graph: per deck, a bass filter, high-pass and low-pass sweep filters (wide open except in a filter fade) and a mix-level gain (`dj/deckEq.ts`). Elements still do the playing.
+- The first time DJ mode is on (a click, or at launch if it was left on) or the visual effects open, both decks are routed, permanently, through a small Web Audio graph: per deck, a bass filter, high-pass and low-pass sweep filters (wide open except in a filter fade) and a mix-level gain (`dj/deckEq.ts`). Elements still do the playing.
 - Mixing logic lives in the `dj` skill. BPM and key analysis decode audio separately in main with ffmpeg; that path is never used for playback. For detection, and for how BPM and key are shown at a changed tempo, load the `tempo-and-key` skill.
 
 If the code and this file disagree, the code wins: say so, and fix this file in the same task.
@@ -25,7 +25,7 @@ If the code and this file disagree, the code wins: say so, and fix this file in 
 | File | Role |
 |---|---|
 | `src/renderer/src/App.tsx` | The two `<audio>` decks (in the player footer; `crossOrigin="anonymous"`, `data-deck="live"` on the live one), all playback state, the effects that drive the live deck, every playback action, DJ mode's runner (see the `dj` skill), and the player bar's DJ-mode button, seek, tempo and volume sliders |
-| `src/renderer/src/dj/deckEq.ts` | `createDeckEq(elements)`: routes each deck through a lowshelf, a highpass (10 Hz open) and a lowpass (20 kHz open) `BiquadFilterNode`, then a `GainNode`, in one `AudioContext`. `setBass(element, 0–1)`, `setFilters(element, highPass 0–1, lowPass 0–1)` (high-pass up to 2 kHz, low-pass down to 200 Hz, evenly in octaves), `setLevel(element, 0–1)` (glides with a 0.015 s time constant, so 50 ms updates don't zipper) and `resume()`. Null without Web Audio |
+| `src/renderer/src/dj/deckEq.ts` | `createDeckEq(elements)`: routes each deck through a lowshelf, a highpass (10 Hz open) and a lowpass (20 kHz open) `BiquadFilterNode`, then a `GainNode`, in one `AudioContext`. `setBass(element, 0–1)`, `setFilters(element, highPass 0–1, lowPass 0–1)` (high-pass up to 2 kHz, low-pass down to 200 Hz, evenly in octaves), `setLevel(element, 0–1)` (glides with a 0.015 s time constant, so 50 ms updates don't zipper), `analyser()` (one shared `AnalyserNode` hearing both decks after their gains; see "Visual effects") and `resume()`. Null without Web Audio |
 | `src/renderer/src/trackDisplay.ts` | Pure helpers: `librarySongs`, `libraryAlbums`, `libraryArtists` (Explore/library play lists), `formatDuration`; BPM/key formatting is owned by `tempo-and-key` |
 | `src/renderer/src/SongTable.tsx`, `ExploreView.tsx`, `LibraryView.tsx` | Song lists that call back into `App`'s play actions (`playFrom`, `playLibrary`); `LibrarySource` type |
 | `src/renderer/src/TrackArt.tsx` | Artwork from `playlist-audio://artwork/<id>`, falling back to an icon |
@@ -55,7 +55,7 @@ If the code and this file disagree, the code wins: say so, and fix this file in 
 | `liveDeck: 0 \| 1` (+ `liveDeckRef`) | Which deck plays the current song; it changes only at a DJ-mode swap. `deckTrackIds` (ref) holds the track ID loaded on each deck |
 | `djMode`, `djTempo`, `mix`, `djDetails` | DJ mode (saved in `localStorage` under `djMode` as `'on'`/`'off'`; off the first time), its unsaved tempo, the planned or running transition, and fetched DJ details by file path (see the `dj` skill) |
 
-Nothing else survives a restart: no last song, position, queue or shuffle. The `[djMode]` effect saves DJ mode and, while it's on, creates the deck graph the first time. Tempo is saved to the database per playlist entry.
+Nothing else survives a restart: no last song, position, queue or shuffle. The `[djMode]` effect saves DJ mode and, while it's on, creates the deck graph (`ensureDeckEq()`) the first time. Tempo is saved to the database per playlist entry.
 
 ## How the decks are driven
 Effects act on the **live deck** (`liveAudio()`), in this order (the order matters):
@@ -105,6 +105,9 @@ A per-song, per-playlist speed change of ±`MAX_TEMPO_CHANGE` (10%), stored as `
 
 **Playback:** effect 2 above. Pitch moves with speed on purpose (see "Platform facts").
 
+## Visual effects
+Covered by the `visual-effects` skill. What matters here: opening the panel calls `ensureDeckEq()`, which routes the decks through Web Audio for good, and its `analyser()` only listens, so playback is unchanged.
+
 ## Streaming (main)
 - URL form: `playlist-audio://track/<trackId>`, `playlist-audio://artwork/<trackId>` and `playlist-audio://playlist-image/<playlistId>` (the cover image chosen for a playlist, from the database; the window adds `?v=<imageVersion>` so a new image isn't served from cache; 404 when there is none). Anything else → 400. The ID is resolved through `getTrackFilePath`, so only files saved in the database are served; a path is never taken from the URL.
 - Supports `Range: bytes=start-end`, `start-` and `-suffix` (206 with `Content-Range`), returns 416 past the end, 404 for an unknown ID or missing file, 200 with an empty body for an empty file. Seeking depends on range support.
@@ -123,6 +126,7 @@ Verified and in use (Electron 36 / Chromium):
   - Highpass and lowpass sweeps work on it too: a highpass at 2 kHz takes a 220 Hz tone from 0.347 to 0.004. Wide open (10 Hz highpass, 20 kHz lowpass, Q 1) the level is unchanged (0.346), so normal playback isn't coloured.
 - The `AudioContext` is `running` as soon as it's created, with no click (Electron's autoplay policy). That's why DJ mode can set it up at launch. Playing calls `resume()` anyway.
 - Setting `element.volume` takes effect without smoothing, so changing it every 50 ms during a fade buzzes ("zipper noise"). Mix levels go on the deck's gain.
+- An `AnalyserNode` on the decks' gains hears the music (Electron 45).
 
 Not verified; check in `npm run dev` before relying on them:
 - **Formats:** the dialog accepts mp3, m4a, aac, wav, aiff, flac, ogg and opus, but decoding is up to Chromium. AIFF in particular may not play; an unplayable file shows the error alert.
@@ -136,9 +140,9 @@ Not verified; check in `npm run dev` before relying on them:
 ## Tests
 - jsdom can't play media. `src/renderer/src/test/setup.ts` replaces `HTMLMediaElement` members: `play`/`pause` flip `paused`; `load` pauses and rewinds; setting `src` rewinds, clears `duration` and resets `playbackRate` to `defaultPlaybackRate`; `currentTime`, `duration`, `playbackRate`, `defaultPlaybackRate` and `preservesPitch` are stored. Any new element property or method you use must be added there, behaving like the real one.
 - It also installs a minimal `AudioContext`.
-  - It supports `createMediaElementSource`, `createBiquadFilter`, `createGain`, `destination`, `state` and `resume`.
+  - It supports `createMediaElementSource`, `createBiquadFilter`, `createGain`, `createAnalyser` (always silent), `destination`, `state` and `resume`. `canvas.getContext` returns a WebGL stand-in that draws nothing; mock it to return null for a computer without WebGL.
   - `setTargetAtTime` jumps straight to its target.
-  - Each node records what it's connected to (`next`), and each element's source is in `globalThis.testDeckGraphs`. `heard()` walks that chain: a node with a `frequency` is the bass filter, and any other gain multiplies the element's volume.
+  - Each node records what it was first connected to (`next`; later connections only listen in), and each element's source is in `globalThis.testDeckGraphs`. `heard()` walks that chain: a node with a `frequency` is the bass filter, and any other gain multiplies the element's volume.
 - Helpers in `test/app.tsx`:
   - `player()` → `{ song, playing, time, volume, speed, keepsPitch }`. It's read from the **live** deck; `speed` is a percentage, e.g. 110.
   - `heard()` → `{ [title]: { volume, speed, bass, filter? } }` for every deck playing above zero volume.
@@ -164,7 +168,7 @@ Not verified; check in `npm run dev` before relying on them:
 - Don't call `setTrackTempo` on every slider move; each save rewrites the database file. That's what the 300 ms debounce is for.
 - Pending tempo-save timers are flushed on unmount. Without that they'd fire against the next test's fake desktop.
 - **Two decks:** use `liveAudio()` for anything about the current song. Only DJ mode's runner touches `otherAudio()`. The live deck changes at a swap, so event handlers check `liveDeckRef`, not a captured index. Moving an `<audio>` in the DOM pauses it, so the decks are never reordered; `data-deck` marks the live one.
-- **Web Audio routing is permanent:** once DJ mode has been on, both decks play through the `AudioContext` until the window closes. If it's suspended, nothing is heard.
+- **Web Audio routing is permanent:** once DJ mode or the visual effects have been on, both decks play through the `AudioContext` until the window closes. If it's suspended, nothing is heard.
 - `App.tsx` is about 1,700 lines. Moving playback into a `usePlayer` hook or module is fine if behavior and tests stay the same, but do it as its own change.
 
 ## Recipes
@@ -172,7 +176,7 @@ Not verified; check in `npm run dev` before relying on them:
 - **Remember the last song and position:** store `source`, the track ID and `position` (IDs, not indices) in `localStorage`, like `volume`; restore after `list()` resolves, falling back silently if the song is gone.
 - **Media keys / Now Playing:** set `navigator.mediaSession.metadata` in an effect on `currentTrack`, and register action handlers that call `setPlaying`, `playNext` and `playPrevious`. Verify on both platforms first.
 - **A tempo per file instead of per playlist entry:** a product decision first (update `product.md`). Then `setTrackTempo` updates by `file_path`, `addAudioFiles` and `addTrack` copy `tempo_change` (see the `dba` agent), and `withTempos` and the fake desktop apply the value to every copy.
-- **Equaliser, visualiser or key lock:** confirm with the user, then extend `dj/deckEq.ts`'s graph (CORS is already on; see "Platform facts") rather than adding a parallel player. Remember `createMediaElementSource` can be called only once per element.
+- **Equaliser or key lock:** confirm with the user, then extend `dj/deckEq.ts`'s graph (CORS is already on; see "Platform facts") rather than adding a parallel player. Remember `createMediaElementSource` can be called only once per element.
 
 ## Keeping this file current
 When a change alters playback state, effects, actions, the tempo control, streaming, the test stand-ins or helpers, or proves a platform fact, update this file in the same task. Move items from "Not verified" to "Verified" only after checking them in the running app.

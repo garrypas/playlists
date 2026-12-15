@@ -66,8 +66,16 @@ You own product decisions for **Playlists**, a desktop app (Electron + React, ma
   - Clicking a queued song plays it and drops the songs queued ahead of it. Each queued song can be removed, and Clear empties the queue.
   - Previous on a queued song returns to the playlist song before it.
   - The queue clears when you switch or delete a playlist. A song removed from the playlist leaves the queue.
+- **Visual effects:** the icon at the top right opens a panel under the top bar, about half the window high, with kaleidoscope-like pictures that move with the music (as in Windows Media Player). It starts closed at each launch and stays open while moving around the app.
+  - Eleven effects: Kaleidoscope, Bloom, Tunnel, Starburst, Oil slick, Night drive, Lava lamp, Fireworks, Fractal, Electric and Spirograph. The arrows cycle round them, one melts into the next, and the last one shown is remembered.
+  - **Random** (the dice button, off at first, remembered) shows a different effect for each new song. Pausing or restarting a song doesn't change it. In DJ mode the new effect comes in with the next song: it fades in while cutting back and forth on the beat, more and more towards the new one (a DJ cut or quick fade just fades). If the mix is called off, the old effect stays; one chosen by hand during a mix is kept.
+  - They pulse, zoom, sway and ripple on the beat, race in lively passages and dim and slow right down in quiet ones. They judge this against the song's own recent loudness, so the volume and quiet recordings don't dull them. Paused, muted or with nothing playing, they drift.
+  - Full screen fills the display and hides the controls after a few seconds without movement. ←/→ change the effect; Esc, the button or the system's own shortcut goes back to the panel. A window that was already full screen stays so.
+  - Pulses never come more than three times a second (photosensitive epilepsy), and cuts between effects are limited the same way, so very fast music uses every other beat. With the system's "reduce motion" on, there are no pulses, kicks or cuts, and movement is slow.
+  - Without graphics acceleration, the panel says so. Playback is never affected.
 
 ## Not built / placeholders (backlog candidates)
+- Visual effects change by themselves only with the song (Random), not during one; they can't be adjusted, and can't play, pause or skip songs from full screen. They follow the sound as it's sent out, so Bluetooth speakers with a delay will lag behind the picture.
 - Release installers (GitHub releases) have no developer certificate: macOS builds are only ad-hoc signed, so the first open needs "Open Anyway" in System Settings → Privacy & Security (without any signature, Apple Silicon calls the app "damaged"), and Windows SmartScreen warns on first open. There are no automatic updates.
 - Like (one global toggle that isn't saved) and the "Made for you / Your rotation / New finds" tabs are visual only. There's no settings screen; the Settings button in the top bar is hidden until one exists.
 - Key can't be edited, sorted or filtered on, isn't offered in Camelot notation, and isn't re-detected after a file changes. A pitch change between two keys (e.g. +2%, a third of a semitone) is rounded to the nearer one rather than shown as detuned. Detection from audio can mistake a key for its relative major/minor or a fifth away, and assumes standard tuning (A = 440 Hz).
@@ -101,6 +109,7 @@ You own product decisions for **Playlists**, a desktop app (Electron + React, ma
   - A strict CSP applies.
 - Features that need web access, arbitrary paths, or new permissions need explicit user sign-off.
 - No user accounts: it's a single-user desktop app, so there's no profile, sign-in or "my account" UI. Reject features that assume one.
+- No decorative banners: Home opens straight on the playlists grid. Don't spend window space on slogans or artwork that do nothing.
 - Mutating actions return the full playlist list, and the renderer replaces its state with it.
 - Tags come from arbitrary files and are read only in the main process; the renderer never parses files.
 - BPM, DJ-detail and key detection decode audio with an ffmpeg binary bundled in the app (GPL-licensed, tens of MB per platform) on a worker thread in the main process (loudness is measured by that ffmpeg directly), so it adds to installer size and works offline. Results reach the window through a background "playlists changed" message carrying the full list.

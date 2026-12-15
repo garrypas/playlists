@@ -218,7 +218,7 @@ The phase from every point in the beat (`kickPhase`, version 3), against the hal
 ## DJ mode (built)
 **Engine: two media elements**, the old option A.
 - Two `<audio>` decks stream from `playlist-audio:` as before. The player's volume stays on each element's `volume`.
-- Each deck goes through a lowshelf filter (200 Hz, cut to −30 dB) and then a `GainNode` for its mix level, in one `AudioContext` (`dj/deckEq.ts`). This is set up the first time DJ mode is on, including at launch when it was left on. That needs CORS on the scheme; see `audio-engine` "Platform facts".
+- Each deck goes through a lowshelf filter (200 Hz, cut to −30 dB) and then a `GainNode` for its mix level, in one `AudioContext` (`dj/deckEq.ts`). This is set up the first time DJ mode is on, including at launch when it was left on, or when the visual effects open first (they listen to both decks after the gains, and change nothing; their Random mode also follows a mix through `mixMoment()` in `App.tsx`, which only reads the plan). That needs CORS on the scheme; see `audio-engine` "Platform facts".
 - Mix levels go on the gain with `setTargetAtTime` (0.015 s time constant). Setting `element.volume` every 50 ms stepped the level 20 times a second, which buzzes ("zipper noise"). Without Web Audio (`createDeckEq` returned null), `setDeckLevel` falls back to `element.volume`. Either way the element's volume also carries the deck's song's loudness-normalisation gain (see the `audio-engine` skill), so each song mixes at its playlist level.
 - Normal playback is unchanged on the live deck.
 - Option B (decoded buffers, sample-exact starts, ~10 MB per minute) was not chosen.

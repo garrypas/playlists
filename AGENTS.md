@@ -39,6 +39,7 @@ These hold the detail this guide leaves out. Skip each file's frontmatter and re
 - `.claude/skills/tempo-and-key/SKILL.md` — BPM and key detection and the shifted values shown after a tempo change
 - `.claude/skills/audio-engine/SKILL.md` — playback (two `<audio>` decks in the renderer, the second used only by DJ mode, streamed by `playlist-audio://`), the tempo slider, platform limits, test stand-ins. Before any playback work
 - `.claude/skills/dj/SKILL.md` — DJ technique (beatmatching, 16-bar phrase matching, fade lengths, drop mixing, harmonic mixing), the per-file DJ details, and DJ mode (the automix: planning, the two-deck runner, tests). Before any DJ-mode or transition work
+- `.claude/skills/visual-effects/SKILL.md` — the music visualiser: how pictures follow the music, writing and tuning shaders, flash-safety limits, Random and DJ-mix changes, and seeing effects run (`scripts/captureEffects.mjs`). Before any work on the visual effects
 - `.claude/skills/frontend-design/SKILL.md` — visual design. Before building or reshaping UI
 - `.claude/agents/security.md` — secrets, SQL safety, logging and Electron/IPC hardening. Check changes to credentials, workflows, the schema, IPC or renderer privileges against it
 

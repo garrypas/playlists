@@ -4,7 +4,8 @@
 // a song away, and each deck's level glides smoothly between the mix's updates. The player's volume stays on the element
 // itself, which Chromium applies before the audio reaches Web Audio.
 //
-// Routing an element into Web Audio is permanent, so it happens the first time DJ mode is on. The elements must load
+// Routing an element into Web Audio is permanent, so it happens the first time DJ mode or the visual effects (which
+// listen to the mix through an analyser) are on. The elements must load
 // with crossOrigin="anonymous" and playlist-audio: must answer with CORS headers, or Web Audio hears silence.
 
 /** Below this frequency (Hz) is "bass". */
@@ -40,6 +41,8 @@ export interface DeckEq {
   setFilters(element: HTMLAudioElement, highPass: number, lowPass: number): void
   /** Sets how loud a deck plays in the mix, from 0 to 1, on top of the player's volume. */
   setLevel(element: HTMLAudioElement, level: number): void
+  /** Hears both decks together, as mixed, for the visual effects to follow. The same one every time. */
+  analyser(): AnalyserNode
   /** Starts the audio again if the platform suspended it (it can only start after a click). */
   resume(): void
 }
@@ -81,6 +84,7 @@ export function createDeckEq(elements: HTMLAudioElement[]): DeckEq | null {
       gain.connect(context.destination)
       decks.set(element, { filter, highPass, lowPass, gain })
     }
+    let analyser: AnalyserNode | undefined
     const resume = (): void => {
       if (context.state === 'suspended') void context.resume().catch(() => {})
     }
@@ -114,6 +118,16 @@ export function createDeckEq(elements: HTMLAudioElement[]): DeckEq | null {
         if ((levelTargets.get(element) ?? 1) === target) return
         levelTargets.set(element, target)
         deck.gain.gain.setTargetAtTime(target, context.currentTime, LEVEL_SMOOTHING)
+      },
+      analyser() {
+        if (!analyser) {
+          analyser = context.createAnalyser()
+          analyser.fftSize = 2048
+          // The effects do their own smoothing; this would blur the beats.
+          analyser.smoothingTimeConstant = 0
+          for (const deck of decks.values()) deck.gain.connect(analyser)
+        }
+        return analyser
       },
       resume,
     }

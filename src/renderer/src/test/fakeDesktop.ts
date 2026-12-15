@@ -56,6 +56,10 @@ export interface FakeDesktop {
   /** Makes the next call to the main process fail, the way Electron reports it. */
   failNext: (channel: string, message: string) => void
   calls: string[]
+  /** Whether the window fills the screen. */
+  isFullScreen: () => boolean
+  /** The user leaves full screen with the window's own button or a system shortcut. */
+  leaveFullScreen: () => void
 }
 
 // An in-memory stand-in for the main process, following the same contract: every change returns the full list.
@@ -179,7 +183,22 @@ export function createFakeDesktop(playlists: { title: string; songs?: SongSpec[]
     return playlist
   }
 
+  let fullScreen = false
+  const fullScreenListeners = new Set<(fullScreen: boolean) => void>()
+  function changeFullScreen(on: boolean): void {
+    if (fullScreen === on) return
+    fullScreen = on
+    for (const listener of fullScreenListeners) listener(on)
+  }
+
   const api: DesktopApi = {
+    appWindow: {
+      setFullScreen: async (on) => changeFullScreen(on),
+      onFullScreenChanged: (listener) => {
+        fullScreenListeners.add(listener)
+        return () => fullScreenListeners.delete(listener)
+      },
+    },
     getAppInfo: async () => ({ name: 'Playlists', version: '1.0.0', platform: 'darwin' }),
     playlists: {
       list: () => call('playlists:list'),
@@ -375,5 +394,7 @@ export function createFakeDesktop(playlists: { title: string; songs?: SongSpec[]
       failure = { channel, message }
     },
     calls,
+    isFullScreen: () => fullScreen,
+    leaveFullScreen: () => changeFullScreen(false),
   }
 }

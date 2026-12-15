@@ -26,6 +26,12 @@ describe('opening the app', () => {
     expect(screen.getByText(/1 song ·/)).toBeInTheDocument()
   })
 
+  it('opens Home straight on the playlists, with no welcome banner above them', async () => {
+    await renderApp(library)
+    expect(screen.getAllByRole('heading')[0]).toHaveAccessibleName('Your playlists')
+    expect(screen.queryByText(/your music, your way/i)).not.toBeInTheDocument()
+  })
+
   it('has no user account: no profile, name or sign-in', async () => {
     await renderApp(library)
     expect(screen.queryByText(/account|profile|sign in|log in/i)).not.toBeInTheDocument()

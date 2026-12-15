@@ -1,6 +1,6 @@
 import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from 'electron'
 import type { DjDetails } from '../shared/djDetails'
-import type { CreatePlaylistInput, ImportProgress, Playlist, PlaylistApi } from '../shared/playlist'
+import type { AppWindowApi, CreatePlaylistInput, ImportProgress, Playlist, PlaylistApi } from '../shared/playlist'
 
 export interface AppInfo {
   name: string
@@ -10,6 +10,14 @@ export interface AppInfo {
 
 const desktopApi = {
   getAppInfo: (): Promise<AppInfo> => ipcRenderer.invoke('app:get-info'),
+  appWindow: {
+    setFullScreen: (fullScreen: boolean): Promise<void> => ipcRenderer.invoke('window:set-full-screen', fullScreen),
+    onFullScreenChanged: (listener: (fullScreen: boolean) => void): (() => void) => {
+      const handler = (_event: IpcRendererEvent, fullScreen: boolean): void => listener(fullScreen)
+      ipcRenderer.on('window:full-screen-changed', handler)
+      return () => ipcRenderer.removeListener('window:full-screen-changed', handler)
+    },
+  } satisfies AppWindowApi,
   playlists: {
     list: (): Promise<Playlist[]> => ipcRenderer.invoke('playlists:list'),
     create: (input: CreatePlaylistInput): Promise<Playlist[]> => ipcRenderer.invoke('playlists:create', input),

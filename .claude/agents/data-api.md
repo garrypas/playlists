@@ -55,7 +55,11 @@ The reference below is meant to answer most questions without reading code. When
 | `onChanged(listener)` | `playlists:changed` (main → window) | — | — | Full list after background updates |
 | `onImportProgress(listener)` | `playlists:import-progress` (main → window) | — | — | `ImportProgress` `{ done, total }` while `addAudioFiles`/`addDroppedFiles` add songs: `done` 0 once the paths are known, then after each file is measured. The window shows a blocking progress dialog from the first event until the add call settles |
 
-`window.desktop.getAppInfo()` (`app:get-info`: name, version, platform) is the only other call on the bridge.
+Other calls on the bridge, which touch no data:
+- `window.desktop.getAppInfo()` (`app:get-info`): name, version, platform.
+- `window.desktop.appWindow` (`AppWindowApi` in `src/shared/playlist.ts`), for the visual effects:
+  - `setFullScreen(on)` (`window:set-full-screen`): a boolean or "Invalid full screen setting."; acts only on the window that asked. Main undoes only full screen it set itself (`filledByApp`), so a window the user had already made full screen stays that way.
+  - `onFullScreenChanged(listener)` (`window:full-screen-changed`, main → window): true or false whenever the window enters or leaves full screen, however it happened. The fake desktop has `isFullScreen()` and `leaveFullScreen()`.
 
 **Main-only methods** (no IPC): `filesNeedingTags`/`saveTags` (launch), `filesNeedingRhythm`/`saveRhythm` (BPM and DJ details), `filesNeedingKey`/`saveKey` and `filesNeedingLoudness`/`saveLoudness`/`saveLoudnesses` (background scanners, and `addFilesToPlaylist` in `index.ts` while adding, followed by `sendPlaylistsToWindows()`; the loudness scanner runs `measureLoudness` from `src/main/trackLoudness.ts` directly, since ffmpeg is already a separate process), `loudnessNormalisationOn`/`setLoudnessNormalisation(on)` (the central switch for loudness normalisation, deliberately not on IPC until the window offers it), `getTrackFilePath` and `getPlaylistImage` (audio protocol), `close` (`before-quit`).
 

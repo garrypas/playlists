@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
+  Aperture,
   AudioLines,
   Disc3,
   GripVertical,
@@ -48,6 +49,8 @@ import { NameDialog } from './NameDialog'
 import { ImportDialog } from './ImportDialog'
 import { PlaylistCover } from './PlaylistCover'
 import { TrackArt } from './TrackArt'
+import type { MixMoment } from './visuals/blend'
+import { VisualEffects } from './VisualEffects'
 import {
   coverColors,
   formatBpm,
@@ -183,6 +186,11 @@ function App() {
   // The track id loaded on each deck, so swapping decks doesn't reload the song that's already playing.
   const deckTrackIds = useRef<(number | null)[]>([null, null])
   const deckEq = useRef<DeckEq | null | undefined>(undefined)
+  // The visual effects panel: what it listens to (null if Web Audio failed), or undefined while it's closed.
+  const [effectsAnalyser, setEffectsAnalyser] = useState<AnalyserNode | null | undefined>(undefined)
+  const effectsOpen = effectsAnalyser !== undefined
+  const [effectsFullScreen, setEffectsFullScreen] = useState(false)
+  const effectsButtonRef = useRef<HTMLButtonElement>(null)
   const [djMode, setDjMode] = useState(savedDjMode)
   // The speed DJ mode plays the current song at (percent, unrounded so beats stay matched); not saved.
   const [djTempo, setDjTempo] = useState<{ trackId: number; percent: number } | null>(null)
@@ -336,17 +344,47 @@ function App() {
     }
   }, [volume])
 
-  // DJ mode is remembered between launches. While it's on, both decks play through their level and bass controls
-  // (routed once, the first time; it can't be undone).
+  // Both decks' level and bass controls, which the visual effects listen to as well. Routed once, the first time either
+  // needs it; it can't be undone.
+  function ensureDeckEq(): DeckEq | null {
+    if (deckEq.current === undefined && deckA.current && deckB.current) {
+      deckEq.current = createDeckEq([deckA.current, deckB.current])
+    }
+    return deckEq.current ?? null
+  }
+
+  function toggleEffects(): void {
+    if (!effectsOpen) return setEffectsAnalyser(ensureDeckEq()?.analyser() ?? null)
+    changeEffectsFullScreen(false)
+    setEffectsAnalyser(undefined)
+    effectsButtonRef.current?.focus()
+  }
+
+  // The effects fill the window and the window fills the screen. If the window can't, they still fill the window.
+  function changeEffectsFullScreen(fullScreen: boolean): void {
+    if (fullScreen === effectsFullScreen) return
+    setEffectsFullScreen(fullScreen)
+    if (fullScreen) setQueueOpen(false)
+    window.desktop.appWindow.setFullScreen(fullScreen).catch(() => {})
+  }
+
+  // Leaving full screen another way (the window's own button, a system shortcut) brings the panel back too.
+  useEffect(
+    () =>
+      window.desktop.appWindow.onFullScreenChanged((fullScreen) => {
+        if (!fullScreen) setEffectsFullScreen(false)
+      }),
+    [],
+  )
+
+  // DJ mode is remembered between launches. While it's on, both decks play through their level and bass controls.
   useEffect(() => {
     try {
       localStorage.setItem(DJ_MODE_KEY, djMode ? 'on' : 'off')
     } catch {
       // Not remembering DJ mode is fine.
     }
-    if (djMode && deckEq.current === undefined && deckA.current && deckB.current) {
-      deckEq.current = createDeckEq([deckA.current, deckB.current])
-    }
+    if (djMode) ensureDeckEq()
   }, [djMode])
 
   useEffect(() => {
@@ -595,6 +633,21 @@ function App() {
     if (phase === 'running' && time >= plan.swapAt) swapDecks()
     else if (swapped && time >= plan.endAt) endMix()
   }
+  // Where a mix that can be heard has got to, for the visual effects to change over with it.
+  function mixMoment(): MixMoment | null {
+    const current = mixRef.current
+    const live = liveAudio()
+    if (!current || !live) return null
+    const { plan, phase } = current
+    const time = phase === 'swapped' ? outgoingTimeAt(plan, live.currentTime) : live.currentTime
+    const length = plan.endAt - plan.sweepFrom
+    if (length <= 0) return { progress: phase === 'swapped' ? 1 : 0, beats: null }
+    const progress = Math.min(1, Math.max(0, (time - plan.sweepFrom) / length))
+    const beats = plan.bars * 4
+    const seconds = (length * plan.ratio) / plan.incomingRate / beats
+    return { progress, beats: beats > 0 ? { count: progress * beats, seconds } : null }
+  }
+
   const djTickRef = useRef(djTick)
   djTickRef.current = djTick
 
@@ -1184,6 +1237,9 @@ function App() {
   // Whether a DJ mix can be heard: from when its transition starts until it ends. The tempo is locked meanwhile.
   const djMixing = djMode && mix !== null && (mix.phase !== 'planned' || position >= mix.plan.sweepFrom)
 
+  // The file being mixed in meanwhile.
+  const mixingInto = (djMixing && playingTracks.find((track) => track.id === mix.incomingId)?.filePath) || null
+
   // What DJ mode will do next, e.g. "16-bar blend into Two at 5:12", or what it's doing now.
   const djStatus = (() => {
     const titleOf = (id: number): string => playingTracks.find((track) => track.id === id)?.title ?? 'the next song'
@@ -1247,7 +1303,7 @@ function App() {
 
   return (
     <main className="app-shell">
-      <aside className="sidebar">
+      <aside className="sidebar" inert={effectsFullScreen}>
         <div className="brand">
           <span className="brand-mark">
             <AudioLines size={19} />
@@ -1339,7 +1395,7 @@ function App() {
       </aside>
 
       <section className="main-panel">
-        <header className="topbar">
+        <header className="topbar" inert={effectsFullScreen}>
           <div className="breadcrumbs">
             <span>{{ home: 'Home', explore: 'Explore', library: 'Your library' }[view]}</span>
             <span className="crumb-divider">/</span>
@@ -1348,13 +1404,35 @@ function App() {
             </strong>
           </div>
           <div className="topbar-actions">
+            <button
+              ref={effectsButtonRef}
+              className={`icon-button ${effectsOpen ? 'effects-button-on' : ''}`}
+              aria-label="Visual effects"
+              title={effectsOpen ? 'Close visual effects' : 'Show visual effects that move with the music'}
+              aria-pressed={effectsOpen}
+              onClick={toggleEffects}
+            >
+              <Aperture size={18} />
+            </button>
             {/* Hidden until there's a settings screen for it to open. */}
             <button className="icon-button" aria-label="Settings" title="Settings" hidden>
               <SlidersHorizontal size={17} />
             </button>
           </div>
         </header>
-        <div className="content-scroll">
+        {effectsOpen && (
+          <VisualEffects
+            song={currentTrack?.filePath}
+            mixingInto={mixingInto}
+            mixMoment={mixMoment}
+            analyser={effectsAnalyser}
+            volume={muted ? 0 : volume}
+            fullScreen={effectsFullScreen}
+            onFullScreenChange={changeEffectsFullScreen}
+            onClose={toggleEffects}
+          />
+        )}
+        <div className="content-scroll" inert={effectsFullScreen}>
           {view === 'library' ? (
             <LibraryView
               songs={songs}
@@ -1377,24 +1455,6 @@ function App() {
             />
           ) : (
             <>
-            <section className="welcome-row">
-              <div>
-                <p className="eyebrow welcome-label">YOUR MUSIC, YOUR WAY</p>
-                <h1>
-                  A little music
-                  <br />
-                  for the moment.
-                </h1>
-                <p className="welcome-copy">Your playlists stay saved on this device.</p>
-              </div>
-              <div className="welcome-art" aria-hidden="true">
-                <span className="sun-disc" />
-                <span className="art-hill hill-back" />
-                <span className="art-hill hill-front" />
-                <span className="art-grain" />
-              </div>
-            </section>
-
             <section className="playlist-section">
               <div className="section-title-row">
                 <div>
@@ -1642,7 +1702,7 @@ function App() {
         </div>
       </section>
 
-      <footer className="player-bar">
+      <footer className="player-bar" inert={effectsFullScreen}>
         <div className="now-playing">
           {currentTrack ? (
             <TrackArt
@@ -1865,7 +1925,7 @@ function App() {
           <audio
             key={deck}
             ref={ref}
-            // CORS lets DJ mode's bass controls (Web Audio) hear the song; playlist-audio: allows it.
+            // CORS lets DJ mode's bass controls and the visual effects (Web Audio) hear the song; playlist-audio: allows it.
             crossOrigin="anonymous"
             data-deck={deck === liveDeck ? 'live' : 'standby'}
             onTimeUpdate={(event) => {
